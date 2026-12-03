@@ -6,14 +6,10 @@ import * as cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
-import { validateEnvironment } from './common/config/env.validation';
 import { StructuredLogger } from './common/logging/structured-logger';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-
-  // Phase 9: Startup environment validation - fail-fast before serving any traffic
-  validateEnvironment();
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: new StructuredLogger(),
