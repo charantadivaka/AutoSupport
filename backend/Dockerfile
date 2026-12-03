@@ -45,10 +45,8 @@ COPY package*.json ./
 COPY prisma ./prisma/
 RUN npm ci --omit=dev
 
-# Generate Prisma Client for the production node environment
-RUN npx prisma generate
-
-# Copy compiled application from builder
+# Copy pre-generated Prisma Client and compiled application from builder
+COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=builder /app/dist ./dist
 
 # Create uploads directory and set permissions for non-root node user

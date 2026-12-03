@@ -12,7 +12,7 @@ COPY package*.json ./
 RUN npm ci
 
 # Copy source code and configuration files
-COPY tsconfig.json next.config.ts eslint.config.mjs ./
+COPY tsconfig.json next.config.mjs eslint.config.mjs ./
 COPY public ./public/
 COPY app ./app/
 COPY lib ./lib/
@@ -45,7 +45,7 @@ RUN npm ci --omit=dev
 # Copy public static assets and built next directory from builder
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next ./.next
-COPY --from=builder /app/next.config.ts ./
+COPY --from=builder /app/next.config.mjs ./
 
 # Run as non-root user
 USER node
