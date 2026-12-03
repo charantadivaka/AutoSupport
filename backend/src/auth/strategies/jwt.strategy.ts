@@ -31,9 +31,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         },
       ]),
       ignoreExpiration: false,
-      secretOrKey:
-        configService.get<string>('JWT_SECRET') ||
-        'dev-insecure-secret-key-32-chars-long-minimum',
+      secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
     });
   }
 

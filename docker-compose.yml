@@ -49,7 +49,7 @@ services:
       DATABASE_URL: postgresql://autosupport:autosupport_dev_password@postgres:5432/autosupport_db?schema=public
       REDIS_URL: redis://redis:6379
       FRONTEND_URL: http://localhost:3000
-      JWT_SECRET: ${JWT_SECRET:-autosupport-production-secure-jwt-secret-key-32chars}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env or environment}
       JWT_EXPIRES_IN: 7d
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

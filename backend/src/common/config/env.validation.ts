@@ -120,6 +120,7 @@ export function validateEnvironment(
     'example',
     'default',
     'placeholder',
+    'autosupport-production-secure-jwt-secret',
   ];
   const isInsecureJwt =
     jwtSecret.length < 32 ||
