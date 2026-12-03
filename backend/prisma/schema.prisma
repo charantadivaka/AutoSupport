@@ -99,6 +99,7 @@ model Message {
   feedback     Feedback?
 
   @@index([conversationId])
+  @@index([conversationId, createdAt])
   @@map("messages")
 }
 
@@ -134,6 +135,8 @@ model DocumentChunk {
   document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
   sources  MessageSource[]
 
+  // HNSW cosine index ("document_chunks_embedding_hnsw_idx") is managed in SQL migrations.
+  @@unique([documentId, chunkIndex])
   @@index([documentId])
   @@map("document_chunks")
 }
@@ -158,6 +161,8 @@ model Ticket {
   customer      User          @relation("CustomerTickets", fields: [customerId], references: [id], onDelete: Cascade)
   assignedAgent User?         @relation("AssignedAgent", fields: [assignedAgentId], references: [id], onDelete: SetNull)
 
+  // Partial unique index ("tickets_one_active_per_conversation_idx") is managed in SQL migrations.
+  @@index([conversationId])
   @@index([customerId])
   @@index([assignedAgentId])
   @@index([status])
