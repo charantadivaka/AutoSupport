@@ -4,9 +4,14 @@ import OpenAI from 'openai';
 import {
   AiProvider,
   ChatMessageContext,
+  ConversationSynopsis,
   IntentClassificationResult,
   LlmResponse,
 } from '../interfaces/ai-provider.interface';
+import {
+  parseConversationSynopsis,
+  parseIntentClassification,
+} from '../utils/llm-json.parser';
 
 @Injectable()
 export class OpenAiProvider implements AiProvider {
@@ -75,7 +80,7 @@ Analyze the user's message and return a strictly valid JSON object matching this
     });
 
     const text = completion.choices[0]?.message?.content || '{}';
-    return JSON.parse(text) as IntentClassificationResult;
+    return parseIntentClassification(text);
   }
 
   async generateResponse(
@@ -134,7 +139,7 @@ ${retrievedContext ? `Evidence:\n${retrievedContext}` : ''}`,
   // Bug #19 fix: Implement generateSynopsis so OpenAI doesn't always fall back to mock
   async generateSynopsis(
     messages: ChatMessageContext[],
-  ): Promise<{ summary: string; sentiment: 'positive' | 'neutral' | 'frustrated' | 'urgent'; suggestedAction: string }> {
+  ): Promise<ConversationSynopsis> {
     if (!this.client) {
       throw new Error('OpenAI client is not initialized. Please configure OPENAI_API_KEY.');
     }
@@ -164,6 +169,6 @@ Return a strictly valid JSON object with exactly these fields:
     });
 
     const text = completion.choices[0]?.message?.content || '{}';
-    return JSON.parse(text);
+    return parseConversationSynopsis(text);
   }
 }
