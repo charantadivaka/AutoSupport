@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Sparkles,
-  CheckCircle2,
   AlertTriangle,
   RefreshCw,
   ArrowLeft,
@@ -14,12 +13,9 @@ import {
   BarChart3,
   Database,
   Headphones,
-  Search,
-  Filter,
   Check,
   X,
   Play,
-  FileText,
 } from "lucide-react";
 import { useAuth } from "../../../context/auth-context";
 import {
@@ -33,39 +29,43 @@ export default function AiEvaluationPage() {
   const [report, setReport] = useState<EvaluationReport | null>(null);
   const [dataset, setDataset] = useState<EvaluationTestCase[]>([]);
   const [running, setRunning] = useState<boolean>(false);
-  const [loadingDataset, setLoadingDataset] = useState<boolean>(true);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "PASS" | "FAIL">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("");
-
-  const loadInitialDataset = async () => {
-    setLoadingDataset(true);
-    try {
-      const data = await evalApi.getDataset();
-      setDataset(data);
-    } catch (err: any) {
-      console.error("Failed to load evaluation dataset", err);
-    } finally {
-      setLoadingDataset(false);
-    }
-  };
 
   const handleRunEvaluation = async () => {
     setRunning(true);
     try {
       const res = await evalApi.runEvaluation();
       setReport(res);
-    } catch (err: any) {
-      alert("Evaluation run failed: " + err.message);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unknown error";
+      alert("Evaluation run failed: " + message);
     } finally {
       setRunning(false);
     }
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      loadInitialDataset();
+    if (!isAuthenticated || user?.role !== "ADMIN") {
+      return;
     }
-  }, [isAuthenticated]);
+
+    let cancelled = false;
+    evalApi
+      .getDataset()
+      .then((data) => {
+        if (!cancelled) {
+          setDataset(data);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("Failed to load evaluation dataset", err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.role]);
 
   if (authLoading) {
     return (
@@ -93,6 +93,27 @@ export default function AiEvaluationPage() {
           className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs shadow-lg shadow-indigo-600/30 transition-all"
         >
           Sign In as Admin
+        </Link>
+      </div>
+    );
+  }
+
+  if (user?.role !== "ADMIN") {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-400 flex items-center justify-center mb-4">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h1 className="text-xl font-bold text-white mb-2">Access Denied</h1>
+        <p className="text-xs text-slate-400 max-w-sm mb-6">
+          The AI Evaluation Studio is restricted to Administrators. Your role is{" "}
+          <span className="text-rose-300 font-semibold">{user?.role || "UNKNOWN"}</span>.
+        </p>
+        <Link
+          href={user?.role === "AGENT" ? "/agent" : "/chat"}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs shadow-lg shadow-indigo-600/30 transition-all"
+        >
+          {user?.role === "AGENT" ? "Go to Agent Inbox" : "Go to Customer Chat"}
         </Link>
       </div>
     );

@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   Database,
   Upload,
-  FileText,
   Search,
   Trash2,
   Eye,
@@ -19,7 +18,6 @@ import {
   FileCheck,
   ShieldAlert,
   Sliders,
-  Clock,
   BookOpen,
   BarChart3,
   FlaskConical,
@@ -61,12 +59,15 @@ export default function AdminKnowledgePage() {
   const [searching, setSearching] = useState<boolean>(false);
   const [searchResults, setSearchResults] = useState<SearchResultChunk[] | null>(null);
 
+  const getErrorMessage = (err: unknown): string =>
+    err instanceof Error ? err.message : "An unexpected error occurred";
+
   const fetchDocuments = async () => {
     setLoadingDocs(true);
     try {
       const data = await knowledgeApi.getAll();
       setDocuments(data);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to load documents", err);
     } finally {
       setLoadingDocs(false);
@@ -74,10 +75,31 @@ export default function AdminKnowledgePage() {
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchDocuments();
+    if (!isAuthenticated || user?.role !== "ADMIN") {
+      return;
     }
-  }, [isAuthenticated]);
+
+    let cancelled = false;
+    knowledgeApi
+      .getAll()
+      .then((data) => {
+        if (!cancelled) {
+          setDocuments(data);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("Failed to load documents", err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingDocs(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.role]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -113,10 +135,10 @@ export default function AdminKnowledgePage() {
       setDocTitle("");
       if (fileInputRef.current) fileInputRef.current.value = "";
       await fetchDocuments();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setUploadFeedback({
         type: "error",
-        message: `Ingestion failed: ${err.message}`,
+        message: `Ingestion failed: ${getErrorMessage(err)}`,
       });
     } finally {
       setIsUploading(false);
@@ -160,10 +182,10 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
         } vector chunks with 1536-dimensional embeddings.`,
       });
       await fetchDocuments();
-    } catch (err: any) {
+    } catch (err: unknown) {
       setUploadFeedback({
         type: "error",
-        message: `Failed to load sample policy: ${err.message}`,
+        message: `Failed to load sample policy: ${getErrorMessage(err)}`,
       });
     } finally {
       setIsUploading(false);
@@ -185,8 +207,8 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
       if (inspectingDoc?.id === id) {
         setInspectingDoc(null);
       }
-    } catch (err: any) {
-      alert("Failed to delete document: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to delete document: " + getErrorMessage(err));
     }
   };
 
@@ -196,8 +218,8 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
     try {
       const fullDoc = await knowledgeApi.getById(doc.id);
       setDocChunks(fullDoc.chunks || []);
-    } catch (err: any) {
-      alert("Failed to load document chunks: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to load document chunks: " + getErrorMessage(err));
     } finally {
       setLoadingChunks(false);
     }
@@ -215,8 +237,8 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
         searchThreshold,
       );
       setSearchResults(results);
-    } catch (err: any) {
-      alert("Semantic search failed: " + err.message);
+    } catch (err: unknown) {
+      alert("Semantic search failed: " + getErrorMessage(err));
     } finally {
       setSearching(false);
     }

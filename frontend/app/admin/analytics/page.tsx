@@ -3,23 +3,17 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  TrendingUp,
   ShieldCheck,
   Clock,
   Star,
   Users,
-  MessageSquare,
   ArrowLeft,
   RefreshCw,
-  Sparkles,
   BarChart3,
   PieChart,
-  CheckCircle2,
   AlertTriangle,
   Database,
   Headphones,
-  Bot,
-  ExternalLink,
   FlaskConical,
 } from "lucide-react";
 import { useAuth } from "../../../context/auth-context";
@@ -37,7 +31,7 @@ export default function AnalyticsDashboardPage() {
     try {
       const overview = await analyticsApi.getOverview();
       setData(overview);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to load analytics overview", err);
     } finally {
       setLoading(false);
@@ -46,12 +40,38 @@ export default function AnalyticsDashboardPage() {
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchAnalytics();
-      const interval = setInterval(() => fetchAnalytics(true), 15000); // Polling every 15s
-      return () => clearInterval(interval);
+    if (!isAuthenticated || (user?.role !== "ADMIN" && user?.role !== "AGENT")) {
+      return;
     }
-  }, [isAuthenticated]);
+
+    let cancelled = false;
+    const loadOverview = async () => {
+      try {
+        const overview = await analyticsApi.getOverview();
+        if (!cancelled) {
+          setData(overview);
+        }
+      } catch (err: unknown) {
+        console.error("Failed to load analytics overview", err);
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    };
+
+    void loadOverview();
+    const interval = setInterval(() => {
+      setRefreshing(true);
+      void loadOverview();
+    }, 15000); // Polling every 15s
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isAuthenticated, user?.role]);
 
   if (authLoading) {
     return (
