@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import {
@@ -22,6 +23,24 @@ const ACTIVE_TICKET_STATUSES: TicketStatus[] = [
   TicketStatus.IN_PROGRESS,
   TicketStatus.WAITING_FOR_CUSTOMER,
 ];
+
+const TICKET_DETAIL_INCLUDE = {
+  customer: { select: { id: true, name: true, email: true } },
+  assignedAgent: { select: { id: true, name: true, email: true } },
+  conversation: {
+    include: {
+      messages: {
+        orderBy: { createdAt: 'asc' as const },
+        select: {
+          id: true,
+          sender: true,
+          content: true,
+          createdAt: true,
+        },
+      },
+    },
+  },
+};
 
 @Injectable()
 export class TicketsService {
@@ -214,23 +233,7 @@ export class TicketsService {
   async findOne(id: string, userId: string, role: Role) {
     const ticket = await this.prisma.ticket.findUnique({
       where: { id },
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-        conversation: {
-          include: {
-            messages: {
-              orderBy: { createdAt: 'asc' },
-              select: {
-                id: true,
-                sender: true,
-                content: true,
-                createdAt: true,
-              },
-            },
-          },
-        },
-      },
+      include: TICKET_DETAIL_INCLUDE,
     });
 
     if (!ticket) {
@@ -274,23 +277,21 @@ export class TicketsService {
 
     if (dto.status === TicketStatus.RESOLVED && !ticket.resolvedAt) {
       data.resolvedAt = new Date();
+    }
 
-      // If conversation is linked, mark conversation resolved
-      if (ticket.conversationId) {
-        await this.prisma.conversation.update({
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (dto.status === TicketStatus.RESOLVED && ticket.conversationId) {
+        await tx.conversation.update({
           where: { id: ticket.conversationId },
           data: { status: ConversationStatus.RESOLVED },
         });
       }
-    }
 
-    const updated = await this.prisma.ticket.update({
-      where: { id },
-      data,
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-      },
+      return tx.ticket.update({
+        where: { id },
+        data,
+        include: TICKET_DETAIL_INCLUDE,
+      });
     });
 
     this.logger.log(`Ticket ${id} updated by ${role} ${userId}`);
@@ -303,35 +304,45 @@ export class TicketsService {
       throw new NotFoundException(`Ticket with ID ${id} not found`);
     }
 
-    const updated = await this.prisma.ticket.update({
-      where: { id },
-      data: {
-        assignedAgentId: agentId,
-        status: TicketStatus.IN_PROGRESS,
-      },
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-        conversation: {
-          select: { id: true, status: true },
-        },
-      },
-    });
-
-    if (ticket.conversationId) {
-      // Post system announcement into conversation
-      await this.prisma.message.create({
-        data: {
-          conversationId: ticket.conversationId,
-          sender: MessageSender.SYSTEM,
-          content: `Support Agent has joined and claimed Ticket #${ticket.id.slice(0, 8)}. A human representative is now actively assisting you.`,
-        },
-      });
-      await this.prisma.conversation.update({
-        where: { id: ticket.conversationId },
-        data: { status: ConversationStatus.ACTIVE, updatedAt: new Date() },
-      });
+    if (ticket.status === TicketStatus.RESOLVED) {
+      throw new BadRequestException('Cannot claim a ticket that is already resolved');
     }
+
+    if (ticket.assignedAgentId && ticket.assignedAgentId !== agentId) {
+      throw new ConflictException('Ticket is already claimed by another agent');
+    }
+
+    if (
+      ticket.assignedAgentId === agentId &&
+      ticket.status === TicketStatus.IN_PROGRESS
+    ) {
+      return this.findOne(id, agentId, Role.AGENT);
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (ticket.conversationId) {
+        await tx.message.create({
+          data: {
+            conversationId: ticket.conversationId,
+            sender: MessageSender.SYSTEM,
+            content: `Support Agent has joined and claimed Ticket #${ticket.id.slice(0, 8)}. A human representative is now actively assisting you.`,
+          },
+        });
+        await tx.conversation.update({
+          where: { id: ticket.conversationId },
+          data: { status: ConversationStatus.ACTIVE, updatedAt: new Date() },
+        });
+      }
+
+      return tx.ticket.update({
+        where: { id },
+        data: {
+          assignedAgentId: agentId,
+          status: TicketStatus.IN_PROGRESS,
+        },
+        include: TICKET_DETAIL_INCLUDE,
+      });
+    });
 
     this.logger.log(`Ticket ${id} claimed by agent ${agentId}`);
     return updated;
@@ -354,11 +365,15 @@ export class TicketsService {
       throw new NotFoundException(`Ticket with ID ${id} not found`);
     }
 
+    if (ticket.status === TicketStatus.RESOLVED) {
+      throw new BadRequestException('Cannot reply to a resolved ticket');
+    }
+
     if (!ticket.conversationId) {
       throw new BadRequestException(`Ticket ${id} is not linked to any conversation thread.`);
     }
 
-    // Auto-assign to agent if currently unassigned
+    const conversationId = ticket.conversationId;
     const dataUpdate: any = {
       status: TicketStatus.WAITING_FOR_CUSTOMER,
     };
@@ -366,33 +381,32 @@ export class TicketsService {
       dataUpdate.assignedAgentId = agentId;
     }
 
-    await this.prisma.ticket.update({
-      where: { id },
-      data: dataUpdate,
-    });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ticket.update({
+        where: { id },
+        data: dataUpdate,
+      });
 
-    // Create message with sender AGENT
-    await this.prisma.message.create({
-      data: {
-        conversationId: ticket.conversationId,
-        sender: MessageSender.AGENT,
-        content: content.trim(),
-        metadata: {
-          agentId,
-          ticketId: ticket.id,
+      await tx.message.create({
+        data: {
+          conversationId,
+          sender: MessageSender.AGENT,
+          content: content.trim(),
+          metadata: {
+            agentId,
+            ticketId: ticket.id,
+          },
         },
-      },
+      });
+
+      await tx.conversation.update({
+        where: { id: conversationId },
+        data: { status: ConversationStatus.ACTIVE, updatedAt: new Date() },
+      });
     });
 
-    // Keep conversation active
-    await this.prisma.conversation.update({
-      where: { id: ticket.conversationId },
-      data: { status: ConversationStatus.ACTIVE, updatedAt: new Date() },
-    });
+    this.logger.log(`Agent ${agentId} posted reply to Ticket ${id} in Conversation ${conversationId}`);
 
-    this.logger.log(`Agent ${agentId} posted reply to Ticket ${id} in Conversation ${ticket.conversationId}`);
-
-    // Return the updated ticket with messages
     return this.findOne(id, agentId, Role.AGENT);
   }
 
@@ -407,33 +421,36 @@ export class TicketsService {
       throw new NotFoundException(`Ticket with ID ${id} not found`);
     }
 
-    const updated = await this.prisma.ticket.update({
-      where: { id },
-      data: {
-        status: TicketStatus.RESOLVED,
-        resolutionNotes: resolutionNotes.trim(),
-        resolvedAt: new Date(),
-      },
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-      },
-    });
-
-    if (ticket.conversationId) {
-      await this.prisma.conversation.update({
-        where: { id: ticket.conversationId },
-        data: { status: ConversationStatus.RESOLVED, updatedAt: new Date() },
-      });
-
-      await this.prisma.message.create({
-        data: {
-          conversationId: ticket.conversationId,
-          sender: MessageSender.SYSTEM,
-          content: `Ticket #${ticket.id.slice(0, 8)} has been marked as RESOLVED by Support Agent. Resolution: "${resolutionNotes.trim()}". Thank you for contacting AutoSupport!`,
-        },
-      });
+    if (ticket.status === TicketStatus.RESOLVED) {
+      throw new BadRequestException('Ticket is already resolved');
     }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (ticket.conversationId) {
+        await tx.conversation.update({
+          where: { id: ticket.conversationId },
+          data: { status: ConversationStatus.RESOLVED, updatedAt: new Date() },
+        });
+
+        await tx.message.create({
+          data: {
+            conversationId: ticket.conversationId,
+            sender: MessageSender.SYSTEM,
+            content: `Ticket #${ticket.id.slice(0, 8)} has been marked as RESOLVED by Support Agent. Resolution: "${resolutionNotes.trim()}". Thank you for contacting AutoSupport!`,
+          },
+        });
+      }
+
+      return tx.ticket.update({
+        where: { id },
+        data: {
+          status: TicketStatus.RESOLVED,
+          resolutionNotes: resolutionNotes.trim(),
+          resolvedAt: new Date(),
+        },
+        include: TICKET_DETAIL_INCLUDE,
+      });
+    });
 
     this.logger.log(`Ticket ${id} resolved by agent ${agentId}`);
     return updated;

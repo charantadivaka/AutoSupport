@@ -4,7 +4,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
-import { ConversationStatus, MessageSender, Role, TicketPriority } from '@prisma/client';
+import { ConversationStatus, MessageSender, Role, TicketPriority, TicketStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { TicketsService } from '../tickets/tickets.service';
@@ -194,9 +194,19 @@ export class ConversationsService {
       data: { updatedAt: new Date() },
     });
 
-    // 3. Customer messages: guardrails, then RAG + generation. The customer
-    //    message is already stored so a later AI/DB failure cannot lose it.
-    if (sender === MessageSender.CUSTOMER) {
+    // 3. Customer messages: skip AI/RAG while a human agent handoff or active ticket
+    //    is in progress so the bot does not interrupt human support.
+    const hasActiveHumanHandoff =
+      conversation.status === ConversationStatus.WAITING_AGENT ||
+      (conversation.tickets || []).some(
+        (t) => t.status !== TicketStatus.RESOLVED,
+      );
+
+    if (sender === MessageSender.CUSTOMER && hasActiveHumanHandoff) {
+      this.logger.log(
+        `Skipping AI reply for conversation ${conversationId} (active human handoff)`,
+      );
+    } else if (sender === MessageSender.CUSTOMER) {
       const scanResult = this.guardrails.scan(dto.content.trim());
       if (!scanResult.safe) {
         this.logger.warn(

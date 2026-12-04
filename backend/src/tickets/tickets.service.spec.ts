@@ -1,5 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Role, TicketPriority, TicketStatus } from '@prisma/client';
 import { TicketsService } from './tickets.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -255,9 +260,34 @@ describe('TicketsService', () => {
             assignedAgentId: 'agent-1',
             status: TicketStatus.IN_PROGRESS,
           }),
+          include: expect.objectContaining({
+            conversation: expect.any(Object),
+          }),
         }),
       );
       expect(result.assignedAgentId).toBe('agent-1');
+    });
+
+    it('should throw ConflictException if ticket is already claimed by another agent', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        assignedAgentId: 'agent-other',
+      });
+
+      await expect(service.claimTicket(mockTicket.id, 'agent-1')).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('should throw BadRequestException when claiming an already resolved ticket', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        status: TicketStatus.RESOLVED,
+      });
+
+      await expect(service.claimTicket(mockTicket.id, 'agent-1')).rejects.toThrow(
+        BadRequestException,
+      );
     });
   });
 
@@ -287,6 +317,17 @@ describe('TicketsService', () => {
       );
       expect(result).toBeDefined();
     });
+
+    it('should throw BadRequestException when replying to a resolved ticket', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        status: TicketStatus.RESOLVED,
+      });
+
+      await expect(
+        service.replyToTicket(mockTicket.id, 'agent-1', 'Follow up'),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('resolveTicket', () => {
@@ -312,9 +353,23 @@ describe('TicketsService', () => {
             status: TicketStatus.RESOLVED,
             resolutionNotes: 'Item replaced under warranty.',
           }),
+          include: expect.objectContaining({
+            conversation: expect.any(Object),
+          }),
         }),
       );
       expect(result.status).toBe(TicketStatus.RESOLVED);
+    });
+
+    it('should throw BadRequestException when resolving an already resolved ticket', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        status: TicketStatus.RESOLVED,
+      });
+
+      await expect(
+        service.resolveTicket(mockTicket.id, 'agent-1', 'Already done'),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 

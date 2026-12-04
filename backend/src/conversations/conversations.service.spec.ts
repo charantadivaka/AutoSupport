@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { ConversationStatus, Role } from '@prisma/client';
+import { ConversationStatus, Role, TicketStatus } from '@prisma/client';
 import { ConversationsService } from './conversations.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
@@ -247,6 +247,59 @@ describe('ConversationsService', () => {
 
       expect(ticketsService.createTicket).toHaveBeenCalled();
       expect(prisma.message.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('should silence AI and RAG when conversation is WAITING_AGENT', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        ...mockConversation,
+        status: ConversationStatus.WAITING_AGENT,
+      });
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Here is my order number #9912',
+      });
+
+      expect(aiService.generateResponse).not.toHaveBeenCalled();
+      expect(ticketsService.createTicket).not.toHaveBeenCalled();
+      expect(prisma.message.create).toHaveBeenCalledTimes(1); // only customer message saved
+    });
+
+    it('should silence AI when an active claimed ticket exists even if conversation is ACTIVE', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        ...mockConversation,
+        status: ConversationStatus.ACTIVE,
+        tickets: [{ id: 'ticket-1', status: TicketStatus.IN_PROGRESS }],
+      });
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Thanks, checking with the agent now',
+      });
+
+      expect(aiService.generateResponse).not.toHaveBeenCalled();
+      expect(prisma.message.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('should resume AI responses when linked tickets are RESOLVED', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        ...mockConversation,
+        status: ConversationStatus.ACTIVE,
+        tickets: [{ id: 'ticket-1', status: TicketStatus.RESOLVED }],
+      });
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'New question: what are your hours?',
+      });
+
+      expect(aiService.generateResponse).toHaveBeenCalledTimes(1);
     });
   });
 });
