@@ -18,9 +18,11 @@ export class TextChunkerService {
 
   chunkDocument(
     doc: ExtractedDocument,
-    chunkSize = 600,
-    chunkOverlap = 100,
+    chunkSize = 800,
+    chunkOverlap = 150,
   ): TextChunk[] {
+    const safeChunkSize = Math.max(50, chunkSize);
+    const safeOverlap = Math.max(0, Math.min(chunkOverlap, safeChunkSize - 1));
     const chunks: TextChunk[] = [];
     let globalIndex = 0;
 
@@ -28,8 +30,8 @@ export class TextChunkerService {
       const pageText = page.text.trim();
       if (!pageText) continue;
 
-      // If page is shorter than chunk size, emit as single chunk
-      if (pageText.length <= chunkSize) {
+      // If page fits in one chunk, emit directly
+      if (pageText.length <= safeChunkSize) {
         chunks.push({
           chunkIndex: globalIndex++,
           content: pageText,
@@ -42,21 +44,25 @@ export class TextChunkerService {
         continue;
       }
 
-      // Paragraph / Sentence-aware sliding window chunker
+      // Paragraph / sentence-aware sliding window chunker
       let start = 0;
       while (start < pageText.length) {
-        let end = Math.min(start + chunkSize, pageText.length);
+        let end = Math.min(start + safeChunkSize, pageText.length);
 
-        // If not at the end of the text, try to find a natural boundary
         if (end < pageText.length) {
-          const naturalBoundary = this.findNaturalBreak(pageText, end, start);
-          if (naturalBoundary > start + Math.floor(chunkSize * 0.5)) {
+          const naturalBoundary = this.findNaturalBreak(
+            pageText,
+            end,
+            start,
+            safeChunkSize,
+          );
+          if (naturalBoundary > start + Math.floor(safeChunkSize * 0.5)) {
             end = naturalBoundary;
           }
         }
 
         const chunkText = pageText.slice(start, end).trim();
-        if (chunkText.length > 20) {
+        if (chunkText.length > 0) {
           chunks.push({
             chunkIndex: globalIndex++,
             content: chunkText,
@@ -69,8 +75,7 @@ export class TextChunkerService {
         }
 
         if (end >= pageText.length) break;
-        // Slide forward by chunkSize - chunkOverlap
-        start = Math.max(start + 1, end - chunkOverlap);
+        start = Math.max(start + 1, end - safeOverlap);
       }
     }
 
@@ -78,22 +83,25 @@ export class TextChunkerService {
     return chunks;
   }
 
-  private findNaturalBreak(text: string, preferredEnd: number, minStart: number): number {
-    // Look backwards from preferredEnd for paragraph break, newline, period, or space
-    const searchSlice = text.slice(minStart, preferredEnd + 50);
-    const offset = minStart;
+  private findNaturalBreak(
+    text: string,
+    preferredEnd: number,
+    minStart: number,
+    chunkSize: number,
+  ): number {
+    const minBreakPos = minStart + Math.floor(chunkSize * 0.5);
 
-    const paragraphIdx = text.lastIndexOf('\n\n', preferredEnd);
-    if (paragraphIdx > minStart + 200) return paragraphIdx + 2;
+    const paragraphIdx = text.lastIndexOf('\n\n', preferredEnd - 2);
+    if (paragraphIdx >= minBreakPos) return paragraphIdx + 2;
 
-    const sentenceIdx = text.lastIndexOf('. ', preferredEnd);
-    if (sentenceIdx > minStart + 200) return sentenceIdx + 2;
+    const sentenceIdx = text.lastIndexOf('. ', preferredEnd - 2);
+    if (sentenceIdx >= minBreakPos) return sentenceIdx + 2;
 
-    const newlineIdx = text.lastIndexOf('\n', preferredEnd);
-    if (newlineIdx > minStart + 200) return newlineIdx + 1;
+    const newlineIdx = text.lastIndexOf('\n', preferredEnd - 1);
+    if (newlineIdx >= minBreakPos) return newlineIdx + 1;
 
-    const spaceIdx = text.lastIndexOf(' ', preferredEnd);
-    if (spaceIdx > minStart + 100) return spaceIdx + 1;
+    const spaceIdx = text.lastIndexOf(' ', preferredEnd - 1);
+    if (spaceIdx >= minBreakPos) return spaceIdx + 1;
 
     return preferredEnd;
   }
