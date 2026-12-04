@@ -1,7 +1,8 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { User, authApi } from "../lib/api";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { User, authApi, setUnauthorizedHandler } from "../lib/api";
 
 interface AuthContextType {
   user: User | null;
@@ -13,40 +14,73 @@ interface AuthContextType {
   refreshProfile: () => Promise<void>;
 }
 
+const PROTECTED_PREFIXES = ["/chat", "/agent", "/admin"];
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  const refreshProfile = async () => {
+  const refreshProfile = useCallback(async () => {
     try {
       const profile = await authApi.getProfile();
       setUser(profile);
     } catch {
       setUser(null);
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("accessToken");
-      }
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    refreshProfile();
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      if (
+        pathname &&
+        PROTECTED_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+      ) {
+        router.push("/login");
+      }
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [pathname, router]);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi
+      .getProfile()
+      .then((profile) => {
+        if (!cancelled) {
+          setUser(profile);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setUser(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const login = async (email: string, password: string) => {
     setIsLoading(true);
     try {
       const result = await authApi.login({ email, password });
-      if (typeof window !== "undefined") {
-        localStorage.setItem("accessToken", result.accessToken);
-      }
       setUser(result.user);
     } catch (err) {
-      // Bug #25 fix: Re-throw so page-level catch blocks (login/page.tsx) can show the error
       throw err;
     } finally {
       setIsLoading(false);
@@ -61,12 +95,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsLoading(true);
     try {
       const result = await authApi.register({ name, email, password });
-      if (typeof window !== "undefined") {
-        localStorage.setItem("accessToken", result.accessToken);
-      }
       setUser(result.user);
     } catch (err) {
-      // Bug #25 fix: Re-throw so page-level catch blocks (register/page.tsx) can show the error
       throw err;
     } finally {
       setIsLoading(false);
@@ -79,9 +109,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore logout network errors
     } finally {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("accessToken");
-      }
       setUser(null);
     }
   };

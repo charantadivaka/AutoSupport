@@ -3,12 +3,16 @@ import {
   Post,
   Get,
   Body,
+  Req,
   Res,
   UseGuards,
   HttpCode,
   HttpStatus,
+  Optional,
+  UnauthorizedException,
 } from '@nestjs/common';
-import { Response } from 'express';
+import { ConfigService } from '@nestjs/config';
+import { CookieOptions, Request, Response } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -17,6 +21,7 @@ import {
   ApiCookieAuth,
 } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -27,25 +32,120 @@ import { Roles } from './decorators/roles.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Throttle } from '@nestjs/throttler';
 
+export const ACCESS_COOKIE_NAME = 'jwt_token';
+export const REFRESH_COOKIE_NAME = 'refresh_token';
+export const CSRF_COOKIE_NAME = 'csrf_token';
+
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    @Optional() private readonly configService?: ConfigService,
+  ) {}
 
-  private setAuthCookie(res: Response, token: string) {
-    const isProduction = process.env.NODE_ENV === 'production';
-    res.cookie('jwt_token', token, {
+  private resolveCookieSecurity(): {
+    secure: boolean;
+    sameSite: 'strict' | 'lax' | 'none';
+  } {
+    const nodeEnv =
+      this.configService?.get<string>('NODE_ENV') ?? process.env.NODE_ENV;
+    const isProduction = nodeEnv === 'production';
+
+    const rawSameSite = (
+      this.configService?.get<string>('COOKIE_SAME_SITE') ??
+      process.env.COOKIE_SAME_SITE ??
+      (isProduction ? 'strict' : 'lax')
+    )
+      .trim()
+      .toLowerCase();
+
+    const sameSite: 'strict' | 'lax' | 'none' =
+      rawSameSite === 'none'
+        ? 'none'
+        : rawSameSite === 'strict'
+        ? 'strict'
+        : 'lax';
+
+    return {
+      secure: isProduction || sameSite === 'none',
+      sameSite,
+    };
+  }
+
+  private getAccessCookieOptions(includeMaxAge = true): CookieOptions {
+    const { secure, sameSite } = this.resolveCookieSecurity();
+    return {
       httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'strict' : 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      secure,
+      sameSite,
       path: '/',
-    });
+      ...(includeMaxAge ? { maxAge: this.authService.getAccessMaxAgeMs() } : {}),
+    };
+  }
+
+  private getRefreshCookieOptions(includeMaxAge = true): CookieOptions {
+    const { secure, sameSite } = this.resolveCookieSecurity();
+    return {
+      httpOnly: true,
+      secure,
+      sameSite,
+      path: '/api/auth',
+      ...(includeMaxAge ? { maxAge: this.authService.getRefreshMaxAgeMs() } : {}),
+    };
+  }
+
+  private getCsrfCookieOptions(includeMaxAge = true): CookieOptions {
+    const { secure, sameSite } = this.resolveCookieSecurity();
+    return {
+      httpOnly: false,
+      secure,
+      sameSite,
+      path: '/',
+      ...(includeMaxAge ? { maxAge: this.authService.getRefreshMaxAgeMs() } : {}),
+    };
+  }
+
+  private setSessionCookies(
+    res: Response,
+    accessToken: string,
+    refreshToken: string,
+  ): void {
+    res.cookie(ACCESS_COOKIE_NAME, accessToken, this.getAccessCookieOptions(true));
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, this.getRefreshCookieOptions(true));
+    res.cookie(
+      CSRF_COOKIE_NAME,
+      randomBytes(32).toString('hex'),
+      this.getCsrfCookieOptions(true),
+    );
+  }
+
+  private clearSessionCookies(res: Response): void {
+    res.clearCookie(ACCESS_COOKIE_NAME, this.getAccessCookieOptions(false));
+    res.clearCookie(REFRESH_COOKIE_NAME, this.getRefreshCookieOptions(false));
+    res.clearCookie(CSRF_COOKIE_NAME, this.getCsrfCookieOptions(false));
+  }
+
+  private extractBearerToken(req: Request): string | undefined {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      return token.length > 0 ? token : undefined;
+    }
+    return undefined;
+  }
+
+  @Get('csrf')
+  @ApiOperation({ summary: 'Issue a fresh double-submit CSRF cookie for browser clients' })
+  getCsrfToken(@Res({ passthrough: true }) res: Response) {
+    const csrfToken = randomBytes(32).toString('hex');
+    res.cookie(CSRF_COOKIE_NAME, csrfToken, this.getCsrfCookieOptions(true));
+    return { csrfToken };
   }
 
   @Post('register')
   @Throttle({ auth: { limit: 10, ttl: 60000 } })
-  @ApiOperation({ summary: 'Register a new customer account' })
+  @ApiOperation({ summary: 'Register a new customer account (sets HttpOnly auth cookies)' })
   @ApiResponse({ status: 201, description: 'User successfully registered', type: AuthResponseDto })
   @ApiResponse({ status: 400, description: 'Validation error' })
   @ApiResponse({ status: 409, description: 'Email already registered' })
@@ -54,14 +154,17 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponseDto> {
     const result = await this.authService.register(dto);
-    this.setAuthCookie(res, result.accessToken);
-    return result;
+    this.setSessionCookies(res, result.accessToken, result.refreshToken);
+    return {
+      message: result.message,
+      user: result.user,
+    };
   }
 
   @Post('login')
   @Throttle({ auth: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Authenticate user and receive JWT session' })
+  @ApiOperation({ summary: 'Authenticate user and issue HttpOnly JWT session cookies' })
   @ApiResponse({ status: 200, description: 'Login successful', type: AuthResponseDto })
   @ApiResponse({ status: 401, description: 'Invalid email or password' })
   async login(
@@ -69,19 +172,57 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponseDto> {
     const result = await this.authService.login(dto);
-    this.setAuthCookie(res, result.accessToken);
-    return result;
+    this.setSessionCookies(res, result.accessToken, result.refreshToken);
+    return {
+      message: result.message,
+      user: result.user,
+    };
+  }
+
+  @Post('refresh')
+  @Throttle({ auth: { limit: 20, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiCookieAuth(REFRESH_COOKIE_NAME)
+  @ApiOperation({ summary: 'Rotate single-use refresh token and issue new HttpOnly session cookies' })
+  @ApiResponse({ status: 200, description: 'Session rotated', type: AuthResponseDto })
+  @ApiResponse({ status: 401, description: 'Invalid, expired, or replayed refresh token' })
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AuthResponseDto> {
+    const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
+    if (typeof refreshToken !== 'string' || !refreshToken) {
+      throw new UnauthorizedException('Refresh cookie missing');
+    }
+
+    const result = await this.authService.refreshSession(refreshToken);
+    this.setSessionCookies(res, result.accessToken, result.refreshToken);
+    return {
+      message: result.message,
+      user: result.user,
+    };
   }
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Clear session cookies and log out' })
+  @ApiOperation({ summary: 'Revoke active tokens/session family and clear auth cookies' })
   @ApiResponse({ status: 200, description: 'Logged out successfully' })
-  logout(@Res({ passthrough: true }) res: Response) {
-    res.clearCookie('jwt_token', {
-      httpOnly: true,
-      path: '/',
-    });
+  async logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const cookieAccessToken =
+      typeof req.cookies?.[ACCESS_COOKIE_NAME] === 'string'
+        ? req.cookies[ACCESS_COOKIE_NAME]
+        : undefined;
+    const accessToken = cookieAccessToken ?? this.extractBearerToken(req);
+    const refreshToken =
+      typeof req.cookies?.[REFRESH_COOKIE_NAME] === 'string'
+        ? req.cookies[REFRESH_COOKIE_NAME]
+        : undefined;
+
+    await this.authService.revokeToken(accessToken, refreshToken);
+    this.clearSessionCookies(res);
     return { message: 'Logged out successfully' };
   }
 
@@ -92,7 +233,6 @@ export class AuthController {
   @ApiOperation({ summary: 'Get current authenticated user profile' })
   @ApiResponse({ status: 200, description: 'Current user profile', type: UserPayloadDto })
   @ApiResponse({ status: 401, description: 'Unauthorized: invalid or missing session' })
-  // Bug #30 fix: Call authService.getProfile to ensure fresh profile data from DB rather than stale token payload
   async getProfile(@CurrentUser() user: UserPayloadDto): Promise<UserPayloadDto> {
     return this.authService.getProfile(user.id);
   }

@@ -77,36 +77,41 @@ describeIfDb('Full-Stack DB + pgvector + Redis E2E (Supertest)', () => {
       })
       .expect(400);
 
-    const custAReg = await request(app.getHttpServer())
+    const custAAgent = request.agent(app.getHttpServer());
+    const custAReg = await custAAgent
       .post('/api/auth/register')
+      .set('Origin', 'http://localhost:3000')
       .send({ name: 'E2E Customer A', email: customerAEmail, password: 'Password123!' })
       .expect(201);
-    const custAToken = custAReg.body.accessToken as string;
+    expect(custAReg.body.accessToken).toBeUndefined();
 
-    const custBReg = await request(app.getHttpServer())
+    const custBAgent = request.agent(app.getHttpServer());
+    await custBAgent
       .post('/api/auth/register')
+      .set('Origin', 'http://localhost:3000')
       .send({ name: 'E2E Customer B', email: customerBEmail, password: 'Password123!' })
       .expect(201);
-    const custBToken = custBReg.body.accessToken as string;
 
-    const agentLogin = await request(app.getHttpServer())
+    const agentAgent = request.agent(app.getHttpServer());
+    await agentAgent
       .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
       .send({ email: agentEmail, password: 'Password123!' })
       .expect(200);
-    const agentToken = agentLogin.body.accessToken as string;
 
-    const adminLogin = await request(app.getHttpServer())
+    const adminAgent = request.agent(app.getHttpServer());
+    await adminAgent
       .post('/api/auth/login')
+      .set('Origin', 'http://localhost:3000')
       .send({ email: adminEmail, password: 'Password123!' })
       .expect(200);
-    const adminToken = adminLogin.body.accessToken as string;
 
     // 3. Admin uploads document -> 202 Accepted -> poll until BullMQ finishes -> hybrid search finds ERR-5002
     const policyText =
       'Return Policy & Error ERR-5002 Troubleshooting: All purchases have a 30-day return window. For error ERR-5002, reset your session cache.';
-    const uploadRes = await request(app.getHttpServer())
+    const uploadRes = await adminAgent
       .post('/api/knowledge/documents')
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Origin', 'http://localhost:3000')
       .field('title', `E2E Policy ${runSuffix}`)
       .attach('file', Buffer.from(policyText, 'utf8'), 'e2e-policy.txt')
       .expect(202);
@@ -117,41 +122,39 @@ describeIfDb('Full-Stack DB + pgvector + Redis E2E (Supertest)', () => {
     let docStatus = uploadRes.body.processingStatus as string;
     for (let i = 0; i < 30 && (docStatus === 'PENDING' || docStatus === 'PROCESSING'); i++) {
       await new Promise((r) => setTimeout(r, 250));
-      const pollRes = await request(app.getHttpServer())
+      const pollRes = await adminAgent
         .get(`/api/knowledge/documents/${uploadedDocId}`)
-        .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
       docStatus = pollRes.body.processingStatus;
     }
     expect(docStatus).toBe('COMPLETED');
 
-    const searchRes = await request(app.getHttpServer())
+    const searchRes = await adminAgent
       .post('/api/knowledge/search')
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Origin', 'http://localhost:3000')
       .send({ query: 'ERR-5002 session cache', limit: 3, threshold: 0.2 })
       .expect(201);
     expect(searchRes.body.length).toBeGreaterThan(0);
     expect(searchRes.body[0].content).toContain('ERR-5002');
 
     // 4. Customer A chats with grounded RAG -> Customer B blocked (403 IDOR)
-    const convRes = await request(app.getHttpServer())
+    const convRes = await custAAgent
       .post('/api/conversations')
-      .set('Authorization', `Bearer ${custAToken}`)
+      .set('Origin', 'http://localhost:3000')
       .send({ initialMessage: 'What is your 30-day return policy?' })
       .expect(201);
     conversationId = convRes.body.id as string;
     expect(convRes.body.messages.some((m: any) => m.sender === 'AI')).toBe(true);
 
-    await request(app.getHttpServer())
+    await custBAgent
       .get(`/api/conversations/${conversationId}`)
-      .set('Authorization', `Bearer ${custBToken}`)
       .expect(403);
 
     // 5. Escalation + Redis Idempotency-Key + Agent Claim/Reply/Resolve + CSAT
     const idemKey = `ci-e2e-${runSuffix}`;
-    const ticketRes = await request(app.getHttpServer())
+    const ticketRes = await custAAgent
       .post('/api/tickets')
-      .set('Authorization', `Bearer ${custAToken}`)
+      .set('Origin', 'http://localhost:3000')
       .set('Idempotency-Key', idemKey)
       .send({
         conversationId,
@@ -162,9 +165,9 @@ describeIfDb('Full-Stack DB + pgvector + Redis E2E (Supertest)', () => {
       .expect(201);
     const ticketId = ticketRes.body.id as string;
 
-    const replayRes = await request(app.getHttpServer())
+    const replayRes = await custAAgent
       .post('/api/tickets')
-      .set('Authorization', `Bearer ${custAToken}`)
+      .set('Origin', 'http://localhost:3000')
       .set('Idempotency-Key', idemKey)
       .send({
         conversationId,
@@ -175,35 +178,44 @@ describeIfDb('Full-Stack DB + pgvector + Redis E2E (Supertest)', () => {
       .expect(201);
     expect(replayRes.headers['x-idempotency-replayed']).toBe('true');
 
-    const claimRes = await request(app.getHttpServer())
+    const claimRes = await agentAgent
       .patch(`/api/tickets/${ticketId}/claim`)
-      .set('Authorization', `Bearer ${agentToken}`)
+      .set('Origin', 'http://localhost:3000')
       .expect(200);
     expect(claimRes.body.status).toBe('IN_PROGRESS');
     expect(claimRes.body.conversation?.messages?.length).toBeGreaterThan(0);
 
-    await request(app.getHttpServer())
+    await agentAgent
       .post(`/api/tickets/${ticketId}/reply`)
-      .set('Authorization', `Bearer ${agentToken}`)
+      .set('Origin', 'http://localhost:3000')
       .send({ content: 'Helping you with this ticket now.' })
       .expect(201);
 
-    await request(app.getHttpServer())
+    await agentAgent
       .post(`/api/tickets/${ticketId}/resolve`)
-      .set('Authorization', `Bearer ${agentToken}`)
+      .set('Origin', 'http://localhost:3000')
       .send({ resolutionNotes: 'Resolved in E2E suite.' })
       .expect(201);
 
-    await request(app.getHttpServer())
+    await custAAgent
       .post(`/api/tickets/${ticketId}/feedback`)
-      .set('Authorization', `Bearer ${custAToken}`)
+      .set('Origin', 'http://localhost:3000')
       .send({ rating: 5, comment: 'Great support!' })
       .expect(201);
 
-    // 6. Admin Analytics aggregates real Postgres rows
-    const analyticsRes = await request(app.getHttpServer())
+    // 6. Redis refresh rotation + logout revocation + Admin Analytics
+    await custAAgent
+      .post('/api/auth/refresh')
+      .set('Origin', 'http://localhost:3000')
+      .expect(200);
+    await custAAgent
+      .post('/api/auth/logout')
+      .set('Origin', 'http://localhost:3000')
+      .expect(200);
+    await custAAgent.get('/api/auth/me').expect(401);
+
+    const analyticsRes = await adminAgent
       .get('/api/analytics/overview')
-      .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(analyticsRes.body.intentBreakdown).toHaveLength(9);
     expect(analyticsRes.body.summary.totalTickets).toBeGreaterThanOrEqual(1);

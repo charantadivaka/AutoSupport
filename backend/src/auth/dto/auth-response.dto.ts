@@ -22,9 +22,6 @@ export class AuthResponseDto {
   @ApiProperty({ example: 'Authentication successful' })
   message: string;
 
-  @ApiProperty({ example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...' })
-  accessToken: string;
-
   @ApiProperty({ type: UserPayloadDto })
   user: UserPayloadDto;
 }

@@ -5,6 +5,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { PasswordService } from './password.service';
+import { TokenRevocationService } from './token-revocation.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { RolesGuard } from './guards/roles.guard';
 
@@ -17,13 +18,25 @@ import { RolesGuard } from './guards/roles.guard';
       useFactory: (configService: ConfigService) => ({
         secret: configService.getOrThrow<string>('JWT_SECRET'),
         signOptions: {
-          expiresIn: configService.get<string>('JWT_EXPIRES_IN') || '7d',
+          expiresIn: configService.get<string>('JWT_ACCESS_EXPIRES_IN') || '15m',
         },
       }),
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, PasswordService, JwtStrategy, RolesGuard],
-  exports: [AuthService, PasswordService, PassportModule, JwtModule],
+  providers: [
+    AuthService,
+    PasswordService,
+    TokenRevocationService,
+    JwtStrategy,
+    RolesGuard,
+  ],
+  exports: [
+    AuthService,
+    PasswordService,
+    TokenRevocationService,
+    PassportModule,
+    JwtModule,
+  ],
 })
 export class AuthModule {}

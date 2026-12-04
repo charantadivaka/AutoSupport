@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { Bot, Lock, Mail, ArrowRight, AlertCircle, Sparkles, CheckCircle2 } from "lucide-react";
+import { Bot, Lock, Mail, ArrowRight, AlertCircle, Sparkles } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
 
 const loginSchema = z.object({
@@ -37,8 +37,8 @@ export default function LoginPage() {
     try {
       await login(data.email, data.password);
       router.push("/");
-    } catch (err: any) {
-      setServerError(err.message || "Invalid email or password");
+    } catch (err: unknown) {
+      setServerError(err instanceof Error ? err.message : "Invalid email or password");
     } finally {
       setIsSubmitting(false);
     }

@@ -432,9 +432,9 @@ export default function Home() {
               </div>
               <div className="text-sm font-bold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                <span>Bcrypt + JWT (7d)</span>
+                <span>Bcrypt + Short-Lived JWT</span>
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">HTTP-only cookie + Bearer</p>
+              <p className="text-[11px] text-slate-500 mt-1">HttpOnly cookies + refresh rotation</p>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">

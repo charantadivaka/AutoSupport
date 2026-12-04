@@ -28,8 +28,31 @@ const ENV_SPECS: EnvSpec[] = [
   },
   {
     key: 'JWT_SECRET',
-    description: 'HS256 signing secret for JWT session tokens',
+    description: 'HS256 signing secret for short-lived JWT access tokens',
     required: true,
+  },
+  {
+    key: 'JWT_REFRESH_SECRET',
+    description: 'Independent HS256 signing secret for JWT refresh tokens',
+    required: true,
+  },
+  {
+    key: 'JWT_ACCESS_EXPIRES_IN',
+    description: 'Access token lifetime (default 15m)',
+    required: false,
+    defaultValue: '15m',
+  },
+  {
+    key: 'JWT_REFRESH_EXPIRES_IN',
+    description: 'Refresh token lifetime (default 7d)',
+    required: false,
+    defaultValue: '7d',
+  },
+  {
+    key: 'FRONTEND_URL',
+    description: 'Comma-separated trusted frontend origin URL(s) for CORS & CSRF',
+    required: false,
+    defaultValue: 'http://localhost:3000',
   },
   {
     key: 'NODE_ENV',
@@ -109,6 +132,7 @@ export function validateEnvironment(
   }
 
   const jwtSecret = getVar('JWT_SECRET') || '';
+  const jwtRefreshSecret = getVar('JWT_REFRESH_SECRET') || '';
   // Bug #16 fix: Catch known insecure dev-secret patterns in production
   const INSECURE_JWT_PATTERNS = [
     'replace-with',
@@ -122,9 +146,12 @@ export function validateEnvironment(
     'placeholder',
     'autosupport-production-secure-jwt-secret',
   ];
-  const isInsecureJwt =
-    jwtSecret.length < 32 ||
-    INSECURE_JWT_PATTERNS.some((p) => jwtSecret.toLowerCase().includes(p));
+  const isWeakSecret = (secret: string) =>
+    secret.length < 32 ||
+    INSECURE_JWT_PATTERNS.some((p) => secret.toLowerCase().includes(p));
+
+  const isInsecureJwt = isWeakSecret(jwtSecret);
+  const isInsecureRefreshJwt = isWeakSecret(jwtRefreshSecret);
 
   if (nodeEnv === 'production') {
     if (isInsecureJwt) {
@@ -133,10 +160,35 @@ export function validateEnvironment(
       console.error(`\n${message}\n`);
       throw new Error(message);
     }
-  } else if (isInsecureJwt) {
-    console.warn(
-      '\n[ENV] WARNING: JWT_SECRET appears insecure (too short or a known placeholder). Set a strong random secret before deploying to production.\n',
-    );
+    if (isInsecureRefreshJwt) {
+      const message =
+        '[ENV] FATAL: JWT_REFRESH_SECRET in production must be a random string of at least 32 characters that does not contain common insecure patterns.';
+      console.error(`\n${message}\n`);
+      throw new Error(message);
+    }
+    if (jwtSecret === jwtRefreshSecret) {
+      const message =
+        '[ENV] FATAL: JWT_REFRESH_SECRET in production must be independent from JWT_SECRET.';
+      console.error(`\n${message}\n`);
+      throw new Error(message);
+    }
+    if (!getVar('REDIS_URL')) {
+      const message =
+        '[ENV] FATAL: REDIS_URL is required in production for distributed JWT revocation and refresh-token rotation.';
+      console.error(`\n${message}\n`);
+      throw new Error(message);
+    }
+  } else {
+    if (isInsecureJwt || isInsecureRefreshJwt) {
+      console.warn(
+        '\n[ENV] WARNING: JWT secrets appear insecure (too short or a known placeholder). Set strong random secrets before deploying to production.\n',
+      );
+    }
+    if (jwtSecret && jwtSecret === jwtRefreshSecret) {
+      console.warn(
+        '\n[ENV] WARNING: JWT_REFRESH_SECRET should be distinct from JWT_SECRET.\n',
+      );
+    }
   }
 
   return config;

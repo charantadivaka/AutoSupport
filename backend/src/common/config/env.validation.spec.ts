@@ -40,12 +40,14 @@ describe('validateEnvironment', () => {
     ).toThrow(/Required environment variables are not set/);
   });
 
-  it('throws in production when JWT_SECRET is too short or uses an insecure pattern', () => {
+  it('throws in production when secrets are weak, identical, or REDIS_URL is missing', () => {
     expect(() =>
       validateEnvironment({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
         JWT_SECRET: 'short-secret',
+        JWT_REFRESH_SECRET: 'b9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f1',
+        REDIS_URL: 'redis://localhost:6379',
       }),
     ).toThrow(/JWT_SECRET in production/);
 
@@ -53,18 +55,32 @@ describe('validateEnvironment', () => {
       validateEnvironment({
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
-        JWT_SECRET: 'replace-with-a-very-long-secret-string-over-32-chars',
+        JWT_SECRET: 'a9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0',
+        JWT_REFRESH_SECRET: 'a9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0',
+        REDIS_URL: 'redis://localhost:6379',
       }),
-    ).toThrow(/JWT_SECRET in production/);
+    ).toThrow(/independent/);
+
+    expect(() =>
+      validateEnvironment({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
+        JWT_SECRET: 'a9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0',
+        JWT_REFRESH_SECRET: 'b9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f1',
+      }),
+    ).toThrow(/REDIS_URL/);
   });
 
-  it('returns the validated config when DATABASE_URL and a strong JWT_SECRET are provided', () => {
+  it('returns the validated config when required secrets and REDIS_URL are provided', () => {
     delete process.env.DATABASE_URL;
     delete process.env.JWT_SECRET;
+    delete process.env.JWT_REFRESH_SECRET;
     const config = {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
       JWT_SECRET: 'a9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0',
+      JWT_REFRESH_SECRET: 'b9f8c7e6d5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f1',
+      REDIS_URL: 'redis://localhost:6379',
       LLM_PROVIDER: 'mock',
       PORT: '4000',
     };

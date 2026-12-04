@@ -41,6 +41,9 @@ jobs:
       DATABASE_URL: postgresql://autosupport:autosupport_dev_password@localhost:5432/autosupport_db?schema=public
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: ci-test-jwt-secret-not-for-production-use
+      JWT_REFRESH_SECRET: ci-test-jwt-refresh-secret-not-for-production-use
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_EXPIRES_IN: 7d
       LLM_PROVIDER: mock
     steps:
       - uses: actions/checkout@v4

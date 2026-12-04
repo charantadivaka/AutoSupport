@@ -50,7 +50,10 @@ services:
       REDIS_URL: redis://redis:6379
       FRONTEND_URL: http://localhost:3000
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env or environment}
-      JWT_EXPIRES_IN: 7d
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env or environment}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-strict}
       LLM_PROVIDER: ${LLM_PROVIDER:-mock}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

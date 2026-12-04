@@ -13,7 +13,6 @@ export interface User {
 
 export interface AuthResponse {
   message: string;
-  accessToken: string;
   user: User;
 }
 
@@ -87,26 +86,110 @@ export interface Ticket {
   conversation?: { id: string; status: string; messages?: Message[] };
 }
 
+const AUTH_REFRESH_EXCLUDED_ENDPOINTS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/logout",
+]);
+
+let refreshInFlightPromise: Promise<boolean> | null = null;
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedCallback = handler;
+}
+
+function readCsrfCookie(): string | null {
+  if (typeof document === "undefined" || !document.cookie) {
+    return null;
+  }
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith("csrf_token="));
+  return match ? decodeURIComponent(match.slice("csrf_token=".length)) : null;
+}
+
+function buildCsrfHeaders(method?: string): Record<string, string> {
+  const upper = (method || "GET").toUpperCase();
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") {
+    return {};
+  }
+  const csrfToken = readCsrfCookie();
+  return csrfToken ? { "X-CSRF-Token": csrfToken } : {};
+}
+
+async function performSingleFlightRefresh(): Promise<boolean> {
+  if (refreshInFlightPromise) {
+    return refreshInFlightPromise;
+  }
+
+  refreshInFlightPromise = (async () => {
+    try {
+      const response = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...buildCsrfHeaders("POST"),
+        },
+        credentials: "include",
+      });
+      return response.ok;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlightPromise = null;
+    }
+  })();
+
+  return refreshInFlightPromise;
+}
+
+async function fetchWithAutoRefresh(
+  endpoint: string,
+  initFactory: () => RequestInit,
+): Promise<Response> {
+  const execute = () => {
+    const init = initFactory();
+    const csrfHeaders = buildCsrfHeaders(init.method);
+    return fetch(`${API_BASE}${endpoint}`, {
+      ...init,
+      headers: {
+        ...(init.headers as Record<string, string> | undefined),
+        ...csrfHeaders,
+      },
+      credentials: "include",
+    });
+  };
+
+  let response = await execute();
+
+  if (
+    response.status === 401 &&
+    !AUTH_REFRESH_EXCLUDED_ENDPOINTS.has(endpoint.split("?")[0])
+  ) {
+    const refreshed = await performSingleFlightRefresh();
+    if (refreshed) {
+      response = await execute();
+    } else if (onUnauthorizedCallback) {
+      onUnauthorizedCallback();
+    }
+  }
+
+  return response;
+}
+
 export async function apiFetch<T>(
   endpoint: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.headers as Record<string, string>),
-  };
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  const response = await fetch(`${API_BASE}${endpoint}`, {
+  const response = await fetchWithAutoRefresh(endpoint, () => ({
     ...options,
-    headers,
-    credentials: "include", // Include HTTP-only cookie
-  });
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers as Record<string, string>),
+    },
+  }));
 
   const data = await response.json().catch(() => null);
 
@@ -132,6 +215,11 @@ export const authApi = {
     apiFetch<AuthResponse>("/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  refresh: () =>
+    apiFetch<AuthResponse>("/auth/refresh", {
+      method: "POST",
     }),
 
   logout: () =>
@@ -333,22 +421,14 @@ export interface SearchResultChunk {
 
 export const knowledgeApi = {
   upload: async (file: File, title: string): Promise<KnowledgeDocument> => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("accessToken") : null;
     const formData = new FormData();
     formData.append("file", file);
     formData.append("title", title);
 
-    const headers: Record<string, string> = {};
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-
-    const response = await fetch(`${API_BASE}/knowledge/documents`, {
+    const response = await fetchWithAutoRefresh("/knowledge/documents", () => ({
       method: "POST",
-      headers,
       body: formData,
-      credentials: "include",
-    });
+    }));
 
     const data = await response.json().catch(() => null);
     if (!response.ok) {

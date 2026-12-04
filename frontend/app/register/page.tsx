@@ -37,8 +37,8 @@ export default function RegisterPage() {
     try {
       await registerAuth(data.name, data.email, data.password);
       router.push("/");
-    } catch (err: any) {
-      setServerError(err.message || "Registration failed");
+    } catch (err: unknown) {
+      setServerError(err instanceof Error ? err.message : "Registration failed");
     } finally {
       setIsSubmitting(false);
     }

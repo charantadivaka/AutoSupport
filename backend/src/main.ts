@@ -40,13 +40,18 @@ async function bootstrap() {
   // Global prefix for all API routes
   app.setGlobalPrefix('api');
 
-  // Enable CORS for frontend clients
+  // Enable CORS for frontend clients (supports comma-separated FRONTEND_URL origins)
+  const configuredOrigins = (process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  const devOrigins =
+    process.env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:3000', 'http://127.0.0.1:3000'];
+
   app.enableCors({
-    origin: [
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-      process.env.FRONTEND_URL || '',
-    ].filter(Boolean),
+    origin: Array.from(new Set([...devOrigins, ...configuredOrigins])),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
@@ -55,6 +60,7 @@ async function bootstrap() {
       'Cookie',
       'Idempotency-Key',
       'X-Request-Id',
+      'X-CSRF-Token',
     ],
     exposedHeaders: ['X-Request-Id', 'X-Idempotency-Replayed'],
   });
