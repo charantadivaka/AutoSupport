@@ -119,6 +119,7 @@ describe('AiService', () => {
       );
       expect(response.content).toContain('30-day');
       expect(response.content).toContain('Electronics must be returned within 14 days.');
+      expect(response.content).toContain('[Evidence 1]');
       expect(response.content).not.toContain('UNTRUSTED_KNOWLEDGE_BASE_CONTENT');
       expect(response.classification.intent).toBe('refund_return');
       expect(response.modelUsed).toBeDefined();

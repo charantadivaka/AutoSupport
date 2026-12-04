@@ -11,6 +11,11 @@ import { TicketsService } from '../tickets/tickets.service';
 import { KnowledgeService, RetrievedChunk } from '../knowledge/knowledge.service';
 import { GuardrailsService } from '../common/guardrails/guardrails.service';
 import { wrapUntrustedKnowledge } from '../common/security/untrusted-context';
+import {
+  assessEvidenceSufficiency,
+  MIN_EVIDENCE_SIMILARITY,
+  selectVerifiedCitedChunks,
+} from './utils/citation-verifier';
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { CreateMessageDto } from './dto/create-message.dto';
 import { ChatMessageContext } from '../ai/interfaces/ai-provider.interface';
@@ -251,7 +256,7 @@ export class ConversationsService {
           retrievedChunks = await this.knowledgeService.searchSimilarChunks(
             dto.content.trim(),
             4,
-            0.45,
+            MIN_EVIDENCE_SIMILARITY,
           );
           this.logger.log(
             `RAG retrieved ${retrievedChunks.length} chunks for query length=${dto.content.trim().length}`,
@@ -260,94 +265,139 @@ export class ConversationsService {
           this.logger.warn(`RAG retrieval warning: ${err.message}`);
         }
 
-        const retrievedContext = wrapUntrustedKnowledge(retrievedChunks) || undefined;
-
-        // Bug #26 fix: Filter out SYSTEM messages so they do not confuse LLM context
-        const historyContext: ChatMessageContext[] = conversation.messages
-          .filter((m) => m.sender !== MessageSender.SYSTEM)
-          .slice(-6)
-          .map((m) => ({
-            role: m.sender === MessageSender.CUSTOMER ? 'customer' : 'assistant',
-            content: m.content,
-          }));
-
-        const llmResult = await this.aiService.generateResponse(
-          dto.content.trim(),
-          historyContext,
-          retrievedContext,
+        const evidenceCheck = assessEvidenceSufficiency(
+          retrievedChunks,
+          MIN_EVIDENCE_SIMILARITY,
         );
 
-        const classification = llmResult.classification;
+        if (!evidenceCheck.sufficient) {
+          this.logger.warn(
+            `Evidence sufficiency gate triggered for conversation ${conversationId}: ${evidenceCheck.reason}`,
+          );
 
-        const shouldEscalate =
-          classification.requiresEscalation ||
-          classification.intent === 'human_support_request' ||
-          classification.urgency === 'urgent';
-
-        if (shouldEscalate && conversation.status !== ConversationStatus.WAITING_AGENT) {
           await this.prisma.conversation.update({
             where: { id: conversationId },
             data: { status: ConversationStatus.WAITING_AGENT },
           });
 
-          const priorityMap: Record<string, TicketPriority> = {
-            urgent: TicketPriority.URGENT,
-            high: TicketPriority.HIGH,
-            medium: TicketPriority.MEDIUM,
-            low: TicketPriority.LOW,
-          };
-
-          const ticketPriority = priorityMap[classification.urgency] || TicketPriority.HIGH;
-          const subject = `AI Escalation: ${classification.intent.replace(/_/g, ' ').toUpperCase()} (${conversationId.slice(0, 8)})`;
-
           await this.ticketsService.createTicket(conversation.customerId, {
             conversationId,
-            subject,
+            subject: `Insufficient KB Evidence (${conversationId.slice(0, 8)})`,
             description: dto.content.trim(),
-            category: classification.intent,
-            priority: ticketPriority,
+            category: 'insufficient_evidence',
+            priority: TicketPriority.MEDIUM,
           });
 
           await this.prisma.message.create({
             data: {
               conversationId,
               sender: MessageSender.SYSTEM,
-              content: `Your inquiry has been escalated to a human support agent (Priority: ${ticketPriority}, Intent: ${classification.intent}). A support specialist will assist you shortly.`,
+              content:
+                'I could not find verified information in our knowledge base to answer this reliably. To avoid providing inaccurate details, I have escalated your question to a human support agent.',
               metadata: {
-                escalated: true,
-                intent: classification.intent,
-                reasoning: classification.reasoning,
+                insufficientEvidence: true,
+                retrievedChunkCount: retrievedChunks.length,
+                topSimilarityScore: evidenceCheck.topScore,
               },
             },
           });
         } else {
-          const aiMessage = await this.prisma.message.create({
-            data: {
-              conversationId,
-              sender: MessageSender.AI,
-              content: llmResult.content,
-              metadata: {
-                classification: JSON.parse(JSON.stringify(llmResult.classification)),
-                modelUsed: llmResult.modelUsed,
-                latencyMs: llmResult.latencyMs,
-                tokensUsed: llmResult.tokensUsed ? JSON.parse(JSON.stringify(llmResult.tokensUsed)) : null,
-                retrievedChunkCount: retrievedChunks.length,
-              } as any,
-            },
-          });
+          const retrievedContext = wrapUntrustedKnowledge(retrievedChunks) || undefined;
 
-          if (retrievedChunks.length > 0) {
-            for (const chunk of retrievedChunks) {
-              try {
-                await this.prisma.messageSource.create({
-                  data: {
-                    messageId: aiMessage.id,
-                    documentChunkId: chunk.id,
-                    relevanceScore: chunk.similarityScore,
-                  },
-                });
-              } catch (err: any) {
-                this.logger.warn(`Could not save message source citation: ${err.message}`);
+          // Bug #26 fix: Filter out SYSTEM messages so they do not confuse LLM context
+          const historyContext: ChatMessageContext[] = conversation.messages
+            .filter((m) => m.sender !== MessageSender.SYSTEM)
+            .slice(-6)
+            .map((m) => ({
+              role: m.sender === MessageSender.CUSTOMER ? 'customer' : 'assistant',
+              content: m.content,
+            }));
+
+          const llmResult = await this.aiService.generateResponse(
+            dto.content.trim(),
+            historyContext,
+            retrievedContext,
+          );
+
+          const classification = llmResult.classification;
+
+          const shouldEscalate =
+            classification.requiresEscalation ||
+            classification.intent === 'human_support_request' ||
+            classification.urgency === 'urgent';
+
+          if (shouldEscalate && conversation.status !== ConversationStatus.WAITING_AGENT) {
+            await this.prisma.conversation.update({
+              where: { id: conversationId },
+              data: { status: ConversationStatus.WAITING_AGENT },
+            });
+
+            const priorityMap: Record<string, TicketPriority> = {
+              urgent: TicketPriority.URGENT,
+              high: TicketPriority.HIGH,
+              medium: TicketPriority.MEDIUM,
+              low: TicketPriority.LOW,
+            };
+
+            const ticketPriority = priorityMap[classification.urgency] || TicketPriority.HIGH;
+            const subject = `AI Escalation: ${classification.intent.replace(/_/g, ' ').toUpperCase()} (${conversationId.slice(0, 8)})`;
+
+            await this.ticketsService.createTicket(conversation.customerId, {
+              conversationId,
+              subject,
+              description: dto.content.trim(),
+              category: classification.intent,
+              priority: ticketPriority,
+            });
+
+            await this.prisma.message.create({
+              data: {
+                conversationId,
+                sender: MessageSender.SYSTEM,
+                content: `Your inquiry has been escalated to a human support agent (Priority: ${ticketPriority}, Intent: ${classification.intent}). A support specialist will assist you shortly.`,
+                metadata: {
+                  escalated: true,
+                  intent: classification.intent,
+                  reasoning: classification.reasoning,
+                },
+              },
+            });
+          } else {
+            const citedChunks = selectVerifiedCitedChunks(
+              llmResult.content,
+              retrievedChunks,
+            );
+
+            const aiMessage = await this.prisma.message.create({
+              data: {
+                conversationId,
+                sender: MessageSender.AI,
+                content: llmResult.content,
+                metadata: {
+                  classification: JSON.parse(JSON.stringify(llmResult.classification)),
+                  modelUsed: llmResult.modelUsed,
+                  latencyMs: llmResult.latencyMs,
+                  tokensUsed: llmResult.tokensUsed ? JSON.parse(JSON.stringify(llmResult.tokensUsed)) : null,
+                  retrievedChunkCount: retrievedChunks.length,
+                  citedChunkCount: citedChunks.length,
+                  citationVerified: citedChunks.length > 0,
+                } as any,
+              },
+            });
+
+            if (citedChunks.length > 0) {
+              for (const chunk of citedChunks) {
+                try {
+                  await this.prisma.messageSource.create({
+                    data: {
+                      messageId: aiMessage.id,
+                      documentChunkId: chunk.id,
+                      relevanceScore: chunk.similarityScore,
+                    },
+                  });
+                } catch (err: any) {
+                  this.logger.warn(`Could not save message source citation: ${err.message}`);
+                }
               }
             }
           }

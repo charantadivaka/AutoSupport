@@ -13,6 +13,7 @@ describe('ConversationsService', () => {
   let prisma: PrismaService;
   let aiService: AiService;
   let ticketsService: TicketsService;
+  let knowledgeService: KnowledgeService;
 
   const mockCustomer = { id: 'cust-1', name: 'Alice Customer', email: 'alice@example.com' };
   const mockOtherCustomer = { id: 'cust-2', name: 'Bob Other', email: 'bob@example.com' };
@@ -98,6 +99,7 @@ describe('ConversationsService', () => {
     prisma = module.get<PrismaService>(PrismaService);
     aiService = module.get<AiService>(AiService);
     ticketsService = module.get<TicketsService>(TicketsService);
+    knowledgeService = module.get<KnowledgeService>(KnowledgeService);
   });
 
   it('should be defined', () => {
@@ -300,6 +302,95 @@ describe('ConversationsService', () => {
       });
 
       expect(aiService.generateResponse).toHaveBeenCalledTimes(1);
+    });
+
+    it('should abstain and escalate when KB evidence is empty or below threshold', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+      (knowledgeService.searchSimilarChunks as jest.Mock).mockResolvedValueOnce([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Do you cover Martian asteroid damage?',
+      });
+
+      expect(aiService.generateResponse).not.toHaveBeenCalled();
+      expect(ticketsService.createTicket).toHaveBeenCalledWith(
+        mockCustomer.id,
+        expect.objectContaining({
+          conversationId: mockConversation.id,
+          category: 'insufficient_evidence',
+        }),
+      );
+      expect(prisma.message.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            sender: 'SYSTEM',
+            metadata: expect.objectContaining({
+              insufficientEvidence: true,
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should persist only cited chunks as MessageSource records and ignore fabricated refs', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock)
+        .mockResolvedValueOnce({ id: 'msg-cust' })
+        .mockResolvedValueOnce({ id: 'msg-ai' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      (knowledgeService.searchSimilarChunks as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'chunk-1',
+          documentId: 'doc-1',
+          chunkIndex: 0,
+          content: 'Chunk one',
+          pageNumber: 1,
+          similarityScore: 0.85,
+          documentTitle: 'Policy',
+          originalFilename: 'policy.pdf',
+        },
+        {
+          id: 'chunk-2',
+          documentId: 'doc-1',
+          chunkIndex: 1,
+          content: 'Chunk two',
+          pageNumber: 2,
+          similarityScore: 0.78,
+          documentTitle: 'Policy',
+          originalFilename: 'policy.pdf',
+        },
+      ]);
+
+      (aiService.generateResponse as jest.Mock).mockResolvedValueOnce({
+        content: 'Electronics have a 14-day return window [Evidence 2] (ignore [Evidence 99]).',
+        classification: {
+          intent: 'refund_return',
+          urgency: 'low',
+          requiresEscalation: false,
+          confidenceScore: 0.91,
+          reasoning: 'Return policy query',
+        },
+        modelUsed: 'mock-llm-v1',
+        latencyMs: 12,
+      });
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'What is the electronics return window?',
+      });
+
+      expect(prisma.messageSource.create).toHaveBeenCalledTimes(1);
+      expect(prisma.messageSource.create).toHaveBeenCalledWith({
+        data: {
+          messageId: 'msg-ai',
+          documentChunkId: 'chunk-2',
+          relevanceScore: 0.78,
+        },
+      });
     });
   });
 });

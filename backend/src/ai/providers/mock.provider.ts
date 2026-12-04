@@ -220,7 +220,7 @@ export class MockAiProvider implements AiProvider {
     if (retrievedContext) {
       const preview = extractEvidencePreview(retrievedContext);
       if (preview) {
-        content += `\n\n[Grounded Evidence Reference]: ${preview}...`;
+        content += `\n\n[Grounded Evidence Reference] [Evidence 1]: ${preview}...`;
       }
     }
 
