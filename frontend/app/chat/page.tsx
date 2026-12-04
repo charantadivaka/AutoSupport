@@ -20,7 +20,13 @@ import {
   ChevronUp,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
-import { Conversation, Message, conversationsApi, ticketsApi } from "../../lib/api";
+import {
+  Conversation,
+  Message,
+  PaginationMeta,
+  conversationsApi,
+  ticketsApi,
+} from "../../lib/api";
 
 function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "An unexpected error occurred";
@@ -29,6 +35,8 @@ function getErrorMessage(err: unknown): string {
 export default function ChatPage() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [convPage, setConvPage] = useState<number>(1);
+  const [convMeta, setConvMeta] = useState<PaginationMeta | null>(null);
   const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputContent, setInputContent] = useState<string>("");
@@ -44,6 +52,7 @@ export default function ChatPage() {
   const [submittingCsat, setSubmittingCsat] = useState<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef<boolean>(false);
+  const activeConversationIdRef = useRef<string | undefined>(undefined);
 
   const syncCsatForConversation = (conv: Conversation | null) => {
     const alreadyRated = (conv?.messages || []).some((m) => Boolean(m.feedback));
@@ -79,11 +88,12 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const refreshConversationList = async () => {
+  const refreshConversationList = async (targetPage = convPage) => {
     if (!isAuthenticated) return;
     try {
-      const data = await conversationsApi.getAll();
-      setConversations(data);
+      const res = await conversationsApi.getAll(targetPage);
+      setConversations(res.data);
+      setConvMeta(res.meta);
     } catch (err: unknown) {
       console.error("Failed to refresh conversations", err);
     }
@@ -110,19 +120,20 @@ export default function ChatPage() {
 
     let cancelled = false;
     conversationsApi
-      .getAll()
-      .then(async (data) => {
+      .getAll(convPage)
+      .then(async (res) => {
         if (cancelled) return;
-        setConversations(data);
-        if (data.length > 0) {
-          const conv = await conversationsApi.getById(data[0].id);
+        setConversations(res.data);
+        setConvMeta(res.meta);
+        if (res.data.length > 0 && !activeConversationIdRef.current) {
+          const conv = await conversationsApi.getById(res.data[0].id);
           if (cancelled) return;
           setActiveConversation(conv);
           setMessages(conv.messages || []);
           setEscalationNotice(null);
           setSendError(null);
           syncCsatForConversation(conv);
-        } else {
+        } else if (res.data.length === 0 && !activeConversationIdRef.current) {
           setActiveConversation(null);
           setMessages([]);
           syncCsatForConversation(null);
@@ -140,10 +151,13 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, convPage]);
 
   const activeConversationId = activeConversation?.id;
   const activeConversationStatus = activeConversation?.status;
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   useEffect(() => {
     if (!isAuthenticated || !activeConversationId || activeConversationStatus === "RESOLVED") {
@@ -405,6 +419,30 @@ export default function ChatPage() {
               })
             )}
           </div>
+
+          {convMeta && convMeta.totalPages > 1 && (
+            <div className="p-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+              <button
+                type="button"
+                disabled={!convMeta.hasPreviousPage}
+                onClick={() => setConvPage((p) => Math.max(1, p - 1))}
+                className="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <span className="font-mono">
+                {convMeta.page}/{convMeta.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={!convMeta.hasNextPage}
+                onClick={() => setConvPage((p) => p + 1)}
+                className="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </aside>
 
         {/* Right Chat Thread */}

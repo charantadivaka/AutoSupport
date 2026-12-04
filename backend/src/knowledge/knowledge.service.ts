@@ -12,6 +12,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { EmbeddingService } from './services/embedding.service';
 import { KnowledgeProcessor } from './knowledge.processor';
 import { assertSafeUpload } from './services/file-upload.validator';
+import {
+  PaginationQueryDto,
+  buildPaginatedResponse,
+  normalizePagination,
+} from '../common/dto/pagination-query.dto';
 
 export interface RetrievedChunk {
   id: string;
@@ -294,14 +299,23 @@ export class KnowledgeService {
     }
   }
 
-  async findAllDocuments() {
-    return this.prisma.knowledgeDocument.findMany({
-      include: {
-        creator: { select: { id: true, name: true, email: true } },
-        _count: { select: { chunks: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+  async findAllDocuments(query?: PaginationQueryDto) {
+    const { page, limit, skip } = normalizePagination(query);
+
+    const [data, total] = await Promise.all([
+      this.prisma.knowledgeDocument.findMany({
+        include: {
+          creator: { select: { id: true, name: true, email: true } },
+          _count: { select: { chunks: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.knowledgeDocument.count(),
+    ]);
+
+    return buildPaginatedResponse(data, total, page, limit);
   }
 
   async findOneDocument(id: string) {

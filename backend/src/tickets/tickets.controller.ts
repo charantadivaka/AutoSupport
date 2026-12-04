@@ -52,10 +52,10 @@ export class TicketsController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'List tickets (scoped to customer, or all for agents/admins)' })
+  @ApiOperation({ summary: 'List paginated tickets (scoped to customer, or all for agents/admins)' })
   @ApiQuery({ name: 'status', enum: TicketStatus, required: false })
   @ApiQuery({ name: 'priority', enum: TicketPriority, required: false })
-  @ApiResponse({ status: 200, description: 'List of support tickets' })
+  @ApiResponse({ status: 200, description: 'Paginated list of support tickets' })
   findAll(
     @CurrentUser() user: UserPayloadDto,
     @Query() query: TicketsQueryDto,
@@ -65,6 +65,7 @@ export class TicketsController {
       user.role,
       query.status,
       query.priority,
+      query,
     );
   }
 

@@ -45,6 +45,7 @@ describe('TicketsService', () => {
                 findMany: jest.fn(),
                 findUnique: jest.fn(),
                 update: jest.fn(),
+                count: jest.fn().mockResolvedValue(1),
               },
               conversation: {
                 findUnique: jest.fn(),
@@ -82,6 +83,38 @@ describe('TicketsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('findAll', () => {
+    it('returns paginated tickets scoped by customerId for CUSTOMER role', async () => {
+      (prisma.ticket.findMany as jest.Mock).mockResolvedValue([mockTicket]);
+      (prisma.ticket.count as jest.Mock).mockResolvedValue(3);
+
+      const res = await service.findAll(
+        mockCustomer.id,
+        Role.CUSTOMER,
+        TicketStatus.OPEN,
+        undefined,
+        { page: 2, limit: 2 },
+      );
+
+      expect(prisma.ticket.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { customerId: mockCustomer.id, status: TicketStatus.OPEN },
+          skip: 2,
+          take: 2,
+        }),
+      );
+      expect(res.data).toHaveLength(1);
+      expect(res.meta).toEqual({
+        page: 2,
+        limit: 2,
+        total: 3,
+        totalPages: 2,
+        hasNextPage: false,
+        hasPreviousPage: true,
+      });
+    });
   });
 
   describe('createTicket', () => {

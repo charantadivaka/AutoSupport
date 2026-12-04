@@ -26,6 +26,7 @@ import { useAuth } from "../../context/auth-context";
 import {
   KnowledgeDocument,
   DocumentChunk,
+  PaginationMeta,
   SearchResultChunk,
   knowledgeApi,
 } from "../../lib/api";
@@ -35,6 +36,8 @@ export default function AdminKnowledgePage() {
 
   // Document inventory
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
+  const [docPage, setDocPage] = useState<number>(1);
+  const [docMeta, setDocMeta] = useState<PaginationMeta | null>(null);
   const [loadingDocs, setLoadingDocs] = useState<boolean>(true);
 
   // Upload state
@@ -62,11 +65,12 @@ export default function AdminKnowledgePage() {
   const getErrorMessage = (err: unknown): string =>
     err instanceof Error ? err.message : "An unexpected error occurred";
 
-  const fetchDocuments = async () => {
+  const fetchDocuments = async (targetPage = docPage) => {
     setLoadingDocs(true);
     try {
-      const data = await knowledgeApi.getAll();
-      setDocuments(data);
+      const res = await knowledgeApi.getAll(targetPage);
+      setDocuments(res.data);
+      setDocMeta(res.meta);
     } catch (err: unknown) {
       console.error("Failed to load documents", err);
     } finally {
@@ -85,10 +89,11 @@ export default function AdminKnowledgePage() {
 
     let cancelled = false;
     knowledgeApi
-      .getAll()
-      .then((data) => {
+      .getAll(docPage)
+      .then((res) => {
         if (!cancelled) {
-          setDocuments(data);
+          setDocuments(res.data);
+          setDocMeta(res.meta);
         }
       })
       .catch((err: unknown) => {
@@ -103,7 +108,7 @@ export default function AdminKnowledgePage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, user?.role]);
+  }, [isAuthenticated, user?.role, docPage]);
 
   useEffect(() => {
     if (!isAuthenticated || user?.role !== "ADMIN" || !hasPendingDocuments) {
@@ -113,10 +118,11 @@ export default function AdminKnowledgePage() {
     let cancelled = false;
     const interval = setInterval(() => {
       knowledgeApi
-        .getAll()
-        .then((data) => {
+        .getAll(docPage)
+        .then((res) => {
           if (!cancelled) {
-            setDocuments(data);
+            setDocuments(res.data);
+            setDocMeta(res.meta);
           }
         })
         .catch((err: unknown) => {
@@ -128,7 +134,7 @@ export default function AdminKnowledgePage() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isAuthenticated, user?.role, hasPendingDocuments]);
+  }, [isAuthenticated, user?.role, hasPendingDocuments, docPage]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -408,7 +414,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
             </div>
             <div>
               <p className="text-[11px] text-slate-400 font-medium">Documents</p>
-              <p className="text-xl font-bold text-white font-mono">{documents.length}</p>
+              <p className="text-xl font-bold text-white font-mono">{docMeta?.total ?? documents.length}</p>
             </div>
           </div>
 
@@ -544,7 +550,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                 <h2 className="font-bold text-sm text-white">Indexed Knowledge Documents</h2>
               </div>
               <button
-                onClick={fetchDocuments}
+                onClick={() => fetchDocuments(docPage)}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
                 title="Refresh Document List"
               >
@@ -644,6 +650,33 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                 </table>
               )}
             </div>
+
+            {docMeta && docMeta.totalPages > 1 && (
+              <div className="pt-3 mt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Page <strong className="text-white">{docMeta.page}</strong> of{" "}
+                  <strong className="text-white">{docMeta.totalPages}</strong> ({docMeta.total} total)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!docMeta.hasPreviousPage}
+                    onClick={() => setDocPage((p) => Math.max(1, p - 1))}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!docMeta.hasNextPage}
+                    onClick={() => setDocPage((p) => p + 1)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

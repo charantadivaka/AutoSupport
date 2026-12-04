@@ -146,6 +146,25 @@ export const authApi = {
   testAgentOnly: () => apiFetch<{ message: string; user: User }>("/auth/agent-only-test"),
 };
 
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface PaginatedResponse<T> {
+  data: T[];
+  meta: PaginationMeta;
+}
+
+function appendPaginationParams(params: URLSearchParams, page?: number, limit?: number) {
+  if (typeof page === "number" && page >= 1) params.append("page", String(page));
+  if (typeof limit === "number" && limit >= 1) params.append("limit", String(limit));
+}
+
 export const conversationsApi = {
   create: (initialMessage?: string) =>
     apiFetch<Conversation>("/conversations", {
@@ -153,7 +172,12 @@ export const conversationsApi = {
       body: JSON.stringify({ initialMessage }),
     }),
 
-  getAll: () => apiFetch<Conversation[]>("/conversations"),
+  getAll: (page?: number, limit?: number) => {
+    const params = new URLSearchParams();
+    appendPaginationParams(params, page, limit);
+    const query = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<PaginatedResponse<Conversation>>(`/conversations${query}`);
+  },
 
   getById: (id: string) => apiFetch<Conversation>(`/conversations/${id}`),
 
@@ -179,12 +203,13 @@ export const ticketsApi = {
       body: JSON.stringify(payload),
     }),
 
-  getAll: (status?: string, priority?: string) => {
+  getAll: (status?: string, priority?: string, page?: number, limit?: number) => {
     const params = new URLSearchParams();
     if (status) params.append("status", status);
     if (priority) params.append("priority", priority);
+    appendPaginationParams(params, page, limit);
     const query = params.toString() ? `?${params.toString()}` : "";
-    return apiFetch<Ticket[]>(`/tickets${query}`);
+    return apiFetch<PaginatedResponse<Ticket>>(`/tickets${query}`);
   },
 
   getById: (id: string) => apiFetch<Ticket>(`/tickets/${id}`),
@@ -336,7 +361,12 @@ export const knowledgeApi = {
     return data as KnowledgeDocument;
   },
 
-  getAll: () => apiFetch<KnowledgeDocument[]>("/knowledge/documents"),
+  getAll: (page?: number, limit?: number) => {
+    const params = new URLSearchParams();
+    appendPaginationParams(params, page, limit);
+    const query = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<PaginatedResponse<KnowledgeDocument>>(`/knowledge/documents${query}`);
+  },
 
   getById: (id: string) => apiFetch<KnowledgeDocument>(`/knowledge/documents/${id}`),
 

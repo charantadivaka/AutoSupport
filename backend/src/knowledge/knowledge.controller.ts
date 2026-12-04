@@ -5,6 +5,7 @@ import {
   Delete,
   Param,
   Body,
+  Query,
   UseInterceptors,
   UploadedFile,
   UseGuards,
@@ -33,6 +34,7 @@ import { KnowledgeService } from './knowledge.service';
 import { MAX_UPLOAD_BYTES, multerFileFilter } from './services/file-upload.validator';
 import { SearchKnowledgeDto } from './dto/search-knowledge.dto';
 import { UploadDocumentDto } from './dto/upload-document.dto';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 
 @ApiTags('Knowledge')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -74,10 +76,10 @@ export class KnowledgeController {
 
   @Get('documents')
   @Roles(Role.ADMIN, Role.AGENT)
-  @ApiOperation({ summary: 'List all knowledge base documents and processing statuses' })
-  @ApiResponse({ status: 200, description: 'List of knowledge documents' })
-  findAll() {
-    return this.knowledgeService.findAllDocuments();
+  @ApiOperation({ summary: 'List paginated knowledge base documents and processing statuses' })
+  @ApiResponse({ status: 200, description: 'Paginated list of knowledge documents' })
+  findAll(@Query() query: PaginationQueryDto) {
+    return this.knowledgeService.findAllDocuments(query);
   }
 
   @Get('documents/:id')

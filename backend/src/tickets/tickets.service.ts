@@ -17,6 +17,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
+import {
+  PaginationQueryDto,
+  buildPaginatedResponse,
+  normalizePagination,
+} from '../common/dto/pagination-query.dto';
 
 const ACTIVE_TICKET_STATUSES: TicketStatus[] = [
   TicketStatus.OPEN,
@@ -194,6 +199,7 @@ export class TicketsService {
     role: Role,
     status?: TicketStatus,
     priority?: TicketPriority,
+    query?: PaginationQueryDto,
   ) {
     const where: any = {};
 
@@ -210,24 +216,33 @@ export class TicketsService {
       where.priority = priority;
     }
 
-    return this.prisma.ticket.findMany({
-      where,
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-        conversation: {
-          select: {
-            id: true,
-            status: true,
-            _count: { select: { messages: true } },
+    const { page, limit, skip } = normalizePagination(query);
+
+    const [data, total] = await Promise.all([
+      this.prisma.ticket.findMany({
+        where,
+        include: {
+          customer: { select: { id: true, name: true, email: true } },
+          assignedAgent: { select: { id: true, name: true, email: true } },
+          conversation: {
+            select: {
+              id: true,
+              status: true,
+              _count: { select: { messages: true } },
+            },
           },
         },
-      },
-      orderBy: [
-        { priority: 'desc' },
-        { createdAt: 'desc' },
-      ],
-    });
+        orderBy: [
+          { priority: 'desc' },
+          { createdAt: 'desc' },
+        ],
+        skip,
+        take: limit,
+      }),
+      this.prisma.ticket.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(data, total, page, limit);
   }
 
   async findOne(id: string, userId: string, role: Role) {

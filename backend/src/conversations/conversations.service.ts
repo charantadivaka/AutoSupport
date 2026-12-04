@@ -19,6 +19,11 @@ import {
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { CreateMessageDto } from './dto/create-message.dto';
 import { ChatMessageContext } from '../ai/interfaces/ai-provider.interface';
+import {
+  PaginationQueryDto,
+  buildPaginatedResponse,
+  normalizePagination,
+} from '../common/dto/pagination-query.dto';
 
 @Injectable()
 export class ConversationsService {
@@ -60,27 +65,39 @@ export class ConversationsService {
     return this.findOne(conversation.id, customerId, role);
   }
 
-  async findAllForUser(userId: string, role: Role) {
+  async findAllForUser(
+    userId: string,
+    role: Role,
+    query?: PaginationQueryDto,
+  ) {
     const whereClause =
       role === Role.CUSTOMER ? { customerId: userId } : {};
+    const { page, limit, skip } = normalizePagination(query);
 
-    return this.prisma.conversation.findMany({
-      where: whereClause,
-      include: {
-        customer: {
-          select: { id: true, name: true, email: true },
+    const [data, total] = await Promise.all([
+      this.prisma.conversation.findMany({
+        where: whereClause,
+        include: {
+          customer: {
+            select: { id: true, name: true, email: true },
+          },
+          messages: {
+            take: 1,
+            orderBy: { createdAt: 'desc' },
+            select: { content: true, sender: true, createdAt: true },
+          },
+          _count: {
+            select: { messages: true, tickets: true },
+          },
         },
-        messages: {
-          take: 1,
-          orderBy: { createdAt: 'desc' },
-          select: { content: true, sender: true, createdAt: true },
-        },
-        _count: {
-          select: { messages: true, tickets: true },
-        },
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
+        orderBy: { updatedAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.conversation.count({ where: whereClause }),
+    ]);
+
+    return buildPaginatedResponse(data, total, page, limit);
   }
 
   async findOne(id: string, userId: string, role: Role) {

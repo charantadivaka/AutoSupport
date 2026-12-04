@@ -110,8 +110,8 @@ function createStatefulInMemoryPrisma() {
             : undefined,
         };
       }),
-      findMany: jest.fn(async ({ where }: any) => {
-        return conversations
+      findMany: jest.fn(async ({ where, skip = 0, take }: any) => {
+        const filtered = conversations
           .filter((c) => (!where?.customerId ? true : c.customerId === where.customerId))
           .map((c) => {
             const cMsgs = messages.filter((m) => m.conversationId === c.id);
@@ -122,6 +122,7 @@ function createStatefulInMemoryPrisma() {
               _count: { messages: cMsgs.length, tickets: cTickets.length },
             };
           });
+        return typeof take === 'number' ? filtered.slice(skip, skip + take) : filtered;
       }),
       findUnique: jest.fn(async ({ where }: any) => {
         const conv = conversations.find((c) => c.id === where.id);
@@ -150,7 +151,9 @@ function createStatefulInMemoryPrisma() {
         Object.assign(conv, data, { updatedAt: new Date() });
         return conv;
       }),
-      count: jest.fn(async () => conversations.length),
+      count: jest.fn(async ({ where }: any = {}) =>
+        conversations.filter((c) => (!where?.customerId ? true : c.customerId === where.customerId)).length,
+      ),
     },
     message: {
       create: jest.fn(async ({ data }: any) => {
@@ -206,7 +209,13 @@ function createStatefulInMemoryPrisma() {
         const ticket = tickets.find((t) => t.id === where.id);
         return attachTicketRelations(ticket);
       }),
-      findMany: jest.fn(async () => tickets.map((t) => attachTicketRelations(t))),
+      findMany: jest.fn(async ({ skip = 0, take }: any = {}) => {
+        const list = tickets.map((t) => attachTicketRelations(t));
+        return typeof take === 'number' ? list.slice(skip, skip + take) : list;
+      }),
+      count: jest.fn(async ({ where }: any = {}) =>
+        tickets.filter((t) => (!where?.customerId ? true : t.customerId === where.customerId)).length,
+      ),
       create: jest.fn(async ({ data }: any) => {
         const ticket = {
           id: uuidv4(),
@@ -275,7 +284,10 @@ function createStatefulInMemoryPrisma() {
       groupBy: jest.fn(async () => []),
     },
     knowledgeDocument: {
-      findMany: jest.fn(async () => documents),
+      findMany: jest.fn(async ({ skip = 0, take }: any = {}) =>
+        typeof take === 'number' ? documents.slice(skip, skip + take) : documents,
+      ),
+      count: jest.fn(async () => documents.length),
       create: jest.fn(async ({ data }: any) => {
         const doc = {
           ...data,
@@ -527,5 +539,27 @@ describe('HTTP Contract & Workflow E2E (Supertest)', () => {
       .send({ rating: 5, comment: 'Fast and helpful!' })
       .expect(201);
     expect(feedbackRes.body.rating).toBe(5);
+
+    // 11. List endpoints return paginated { data, meta } and reject invalid pagination params
+    await request(app.getHttpServer())
+      .get('/api/conversations?page=0')
+      .set('Authorization', `Bearer ${custAToken}`)
+      .expect(400);
+
+    const convListRes = await request(app.getHttpServer())
+      .get('/api/conversations?page=1&limit=10')
+      .set('Authorization', `Bearer ${custAToken}`)
+      .expect(200);
+    expect(Array.isArray(convListRes.body.data)).toBe(true);
+    expect(convListRes.body.meta).toEqual(
+      expect.objectContaining({ page: 1, limit: 10, total: 1 }),
+    );
+
+    const ticketListRes = await request(app.getHttpServer())
+      .get('/api/tickets?page=1&limit=10')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .expect(200);
+    expect(Array.isArray(ticketListRes.body.data)).toBe(true);
+    expect(ticketListRes.body.meta.total).toBeGreaterThanOrEqual(1);
   });
 });

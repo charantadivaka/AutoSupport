@@ -39,6 +39,7 @@ describe('KnowledgeService', () => {
               findUnique: jest.fn(),
               update: jest.fn(),
               delete: jest.fn(),
+              count: jest.fn().mockResolvedValue(1),
             },
             documentChunk: {
               create: jest.fn(),
@@ -260,6 +261,25 @@ describe('KnowledgeService', () => {
 
       expect(fused.get('both')!.rrfScore).toBeGreaterThan(fused.get('vec-only-1')!.rrfScore);
       expect(fused.get('both')!.rrfScore).toBeGreaterThan(fused.get('kw-only-1')!.rrfScore);
+    });
+  });
+
+  describe('findAllDocuments', () => {
+    it('returns paginated knowledge documents and total count', async () => {
+      (prisma.knowledgeDocument.findMany as jest.Mock).mockResolvedValue([mockDoc]);
+      (prisma.knowledgeDocument.count as jest.Mock).mockResolvedValue(1);
+
+      const res = await service.findAllDocuments({ page: 1, limit: 10 });
+
+      expect(prisma.knowledgeDocument.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skip: 0,
+          take: 10,
+        }),
+      );
+      expect(res.data).toHaveLength(1);
+      expect(res.meta.total).toBe(1);
+      expect(res.meta.totalPages).toBe(1);
     });
   });
 

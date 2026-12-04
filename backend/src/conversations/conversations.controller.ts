@@ -4,6 +4,7 @@ import {
   Get,
   Body,
   Param,
+  Query,
   UseGuards,
   ParseUUIDPipe,
 } from '@nestjs/common';
@@ -20,6 +21,7 @@ import { UserPayloadDto } from '../auth/dto/auth-response.dto';
 import { ConversationsService } from './conversations.service';
 import { CreateConversationDto } from './dto/create-conversation.dto';
 import { CreateMessageDto } from './dto/create-message.dto';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { Throttle } from '@nestjs/throttler';
 
 @ApiTags('Conversations')
@@ -41,10 +43,13 @@ export class ConversationsController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'List all conversations for current user (or all for agents)' })
-  @ApiResponse({ status: 200, description: 'List of conversation sessions' })
-  findAll(@CurrentUser() user: UserPayloadDto) {
-    return this.conversationsService.findAllForUser(user.id, user.role);
+  @ApiOperation({ summary: 'List paginated conversations for current user (or all for agents)' })
+  @ApiResponse({ status: 200, description: 'Paginated list of conversation sessions' })
+  findAll(
+    @CurrentUser() user: UserPayloadDto,
+    @Query() query: PaginationQueryDto,
+  ) {
+    return this.conversationsService.findAllForUser(user.id, user.role, query);
   }
 
   @Get(':id')

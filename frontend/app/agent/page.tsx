@@ -16,7 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
-import { Ticket, ticketsApi } from "../../lib/api";
+import { PaginationMeta, Ticket, ticketsApi } from "../../lib/api";
 
 function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "An unexpected error occurred";
@@ -33,6 +33,8 @@ function resolveNextSelectionId(data: Ticket[], preferredId: string | null): str
 export default function AgentInboxPage() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [ticketPage, setTicketPage] = useState<number>(1);
+  const [ticketMeta, setTicketMeta] = useState<PaginationMeta | null>(null);
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
@@ -56,12 +58,13 @@ export default function AgentInboxPage() {
     }
   }, [applySelectedTicket]);
 
-  const loadTickets = async (filter?: string) => {
+  const loadTickets = async (filter?: string, targetPage = ticketPage) => {
     setLoading(true);
     try {
-      const data = await ticketsApi.getAll(filter || undefined);
-      setTickets(data);
-      const targetId = resolveNextSelectionId(data, selectedTicketIdRef.current);
+      const res = await ticketsApi.getAll(filter || undefined, undefined, targetPage);
+      setTickets(res.data);
+      setTicketMeta(res.meta);
+      const targetId = resolveNextSelectionId(res.data, selectedTicketIdRef.current);
       if (targetId) {
         await loadTicketDetails(targetId);
       } else {
@@ -81,11 +84,12 @@ export default function AgentInboxPage() {
 
     let cancelled = false;
     ticketsApi
-      .getAll(statusFilter || undefined)
-      .then(async (data) => {
+      .getAll(statusFilter || undefined, undefined, ticketPage)
+      .then(async (res) => {
         if (cancelled) return;
-        setTickets(data);
-        const targetId = resolveNextSelectionId(data, selectedTicketIdRef.current);
+        setTickets(res.data);
+        setTicketMeta(res.meta);
+        const targetId = resolveNextSelectionId(res.data, selectedTicketIdRef.current);
         if (targetId) {
           const ticket = await ticketsApi.getById(targetId);
           if (!cancelled) {
@@ -107,7 +111,7 @@ export default function AgentInboxPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, user?.role, statusFilter, applySelectedTicket]);
+  }, [isAuthenticated, user?.role, statusFilter, ticketPage, applySelectedTicket]);
 
   const handleUpdateStatus = async (status: "OPEN" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "RESOLVED") => {
     if (!selectedTicket) return;
@@ -279,8 +283,8 @@ export default function AgentInboxPage() {
       <div className="h-12 border-b border-slate-800 bg-slate-900/30 px-6 flex items-center justify-between shrink-0 overflow-x-auto text-xs">
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2">
-            <span className="text-slate-400">Total in View:</span>
-            <span className="font-bold text-white">{tickets.length}</span>
+            <span className="text-slate-400">Total Matching:</span>
+            <span className="font-bold text-white">{ticketMeta?.total ?? tickets.length}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
@@ -304,7 +308,10 @@ export default function AgentInboxPage() {
           {["", "OPEN", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "RESOLVED"].map((st) => (
             <button
               key={st || "all"}
-              onClick={() => setStatusFilter(st)}
+              onClick={() => {
+                setStatusFilter(st);
+                setTicketPage(1);
+              }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
                 statusFilter === st
                   ? "bg-purple-600 text-white"
@@ -392,6 +399,30 @@ export default function AgentInboxPage() {
               })
             )}
           </div>
+
+          {ticketMeta && ticketMeta.totalPages > 1 && (
+            <div className="p-2.5 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+              <button
+                type="button"
+                disabled={!ticketMeta.hasPreviousPage}
+                onClick={() => setTicketPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <span className="font-mono">
+                Page {ticketMeta.page} / {ticketMeta.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={!ticketMeta.hasNextPage}
+                onClick={() => setTicketPage((p) => p + 1)}
+                className="px-2.5 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </aside>
 
         {/* Right: Ticket Details & Action Panel */}

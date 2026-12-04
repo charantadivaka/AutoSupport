@@ -41,6 +41,7 @@ describe('ConversationsService', () => {
               findMany: jest.fn(),
               findUnique: jest.fn(),
               update: jest.fn(),
+              count: jest.fn().mockResolvedValue(1),
             },
             message: {
               create: jest.fn(),
@@ -107,27 +108,45 @@ describe('ConversationsService', () => {
   });
 
   describe('findAllForUser', () => {
-    it('should filter by customerId when user is a CUSTOMER', async () => {
+    it('should filter by customerId and return paginated metadata when user is a CUSTOMER', async () => {
       (prisma.conversation.findMany as jest.Mock).mockResolvedValue([mockConversation]);
+      (prisma.conversation.count as jest.Mock).mockResolvedValue(25);
 
-      const result = await service.findAllForUser(mockCustomer.id, Role.CUSTOMER);
+      const result = await service.findAllForUser(mockCustomer.id, Role.CUSTOMER, {
+        page: 2,
+        limit: 10,
+      });
       expect(prisma.conversation.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { customerId: mockCustomer.id },
+          skip: 10,
+          take: 10,
         }),
       );
-      expect(result).toHaveLength(1);
+      expect(result.data).toHaveLength(1);
+      expect(result.meta).toEqual({
+        page: 2,
+        limit: 10,
+        total: 25,
+        totalPages: 3,
+        hasNextPage: true,
+        hasPreviousPage: true,
+      });
     });
 
     it('should NOT filter by customerId when user is an AGENT', async () => {
       (prisma.conversation.findMany as jest.Mock).mockResolvedValue([mockConversation]);
+      (prisma.conversation.count as jest.Mock).mockResolvedValue(1);
 
-      await service.findAllForUser('agent-id', Role.AGENT);
+      const result = await service.findAllForUser('agent-id', Role.AGENT);
       expect(prisma.conversation.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {},
+          skip: 0,
+          take: 20,
         }),
       );
+      expect(result.data).toHaveLength(1);
     });
   });
 
