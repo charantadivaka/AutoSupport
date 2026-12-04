@@ -8,7 +8,6 @@ import {
   Plus,
   Headphones,
   User,
-  ShieldAlert,
   Clock,
   Sparkles,
   ArrowLeft,
@@ -23,6 +22,10 @@ import {
 import { useAuth } from "../../context/auth-context";
 import { Conversation, Message, conversationsApi, ticketsApi } from "../../lib/api";
 
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : "An unexpected error occurred";
+}
+
 export default function ChatPage() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -31,6 +34,7 @@ export default function ChatPage() {
   const [inputContent, setInputContent] = useState<string>("");
   const [loadingList, setLoadingList] = useState<boolean>(true);
   const [sending, setSending] = useState<boolean>(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [escalating, setEscalating] = useState<boolean>(false);
   const [escalationNotice, setEscalationNotice] = useState<string | null>(null);
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
@@ -39,6 +43,14 @@ export default function ChatPage() {
   const [csatSubmitted, setCsatSubmitted] = useState<boolean>(false);
   const [submittingCsat, setSubmittingCsat] = useState<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const sendingRef = useRef<boolean>(false);
+
+  const syncCsatForConversation = (conv: Conversation | null) => {
+    const alreadyRated = (conv?.messages || []).some((m) => Boolean(m.feedback));
+    setCsatSubmitted(alreadyRated);
+    setCsatRating(5);
+    setCsatComment("");
+  };
 
   const handleSubmitCsat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,8 +61,8 @@ export default function ChatPage() {
     try {
       await ticketsApi.submitFeedback(ticketId, csatRating, csatComment);
       setCsatSubmitted(true);
-    } catch (err: any) {
-      alert("Failed to submit rating: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to submit rating: " + getErrorMessage(err));
     } finally {
       setSubmittingCsat(false);
     }
@@ -67,22 +79,13 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  const loadConversations = async (selectFirst = true) => {
+  const refreshConversationList = async () => {
     if (!isAuthenticated) return;
-    setLoadingList(true);
     try {
       const data = await conversationsApi.getAll();
       setConversations(data);
-      if (selectFirst && data.length > 0) {
-        loadConversationDetails(data[0].id);
-      } else if (data.length === 0) {
-        setActiveConversation(null);
-        setMessages([]);
-      }
-    } catch (err: any) {
-      console.error("Failed to load conversations", err);
-    } finally {
-      setLoadingList(false);
+    } catch (err: unknown) {
+      console.error("Failed to refresh conversations", err);
     }
   };
 
@@ -92,17 +95,84 @@ export default function ChatPage() {
       setActiveConversation(conv);
       setMessages(conv.messages || []);
       setEscalationNotice(null);
+      setSendError(null);
+      syncCsatForConversation(conv);
       setTimeout(scrollToBottom, 100);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to load conversation details", err);
     }
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      loadConversations();
+    if (!isAuthenticated) {
+      return;
     }
+
+    let cancelled = false;
+    conversationsApi
+      .getAll()
+      .then(async (data) => {
+        if (cancelled) return;
+        setConversations(data);
+        if (data.length > 0) {
+          const conv = await conversationsApi.getById(data[0].id);
+          if (cancelled) return;
+          setActiveConversation(conv);
+          setMessages(conv.messages || []);
+          setEscalationNotice(null);
+          setSendError(null);
+          syncCsatForConversation(conv);
+        } else {
+          setActiveConversation(null);
+          setMessages([]);
+          syncCsatForConversation(null);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("Failed to load conversations", err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingList(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated]);
+
+  const activeConversationId = activeConversation?.id;
+  const activeConversationStatus = activeConversation?.status;
+
+  useEffect(() => {
+    if (!isAuthenticated || !activeConversationId || activeConversationStatus === "RESOLVED") {
+      return;
+    }
+
+    let cancelled = false;
+    const interval = setInterval(() => {
+      if (sendingRef.current) return;
+      conversationsApi
+        .getById(activeConversationId)
+        .then((conv) => {
+          if (cancelled || sendingRef.current) return;
+          setActiveConversation(conv);
+          setMessages(conv.messages || []);
+          setConversations((prev) =>
+            prev.map((c) => (c.id === conv.id ? { ...c, status: conv.status, updatedAt: conv.updatedAt } : c)),
+          );
+        })
+        .catch(() => {
+          // Ignore transient polling errors
+        });
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isAuthenticated, activeConversationId, activeConversationStatus]);
 
   useEffect(() => {
     scrollToBottom();
@@ -115,8 +185,10 @@ export default function ChatPage() {
       setActiveConversation(newConv);
       setMessages(newConv.messages || []);
       setEscalationNotice(null);
-    } catch (err: any) {
-      alert("Failed to create conversation: " + err.message);
+      setSendError(null);
+      syncCsatForConversation(newConv);
+    } catch (err: unknown) {
+      alert("Failed to create conversation: " + getErrorMessage(err));
     }
   };
 
@@ -125,28 +197,31 @@ export default function ChatPage() {
     const textToSend = customText || inputContent;
     if (!textToSend.trim() || sending) return;
 
-    let convId = activeConversation?.id;
+    const convId = activeConversation?.id;
 
     setSending(true);
-    setInputContent("");
+    sendingRef.current = true;
+    setSendError(null);
+    if (!customText) {
+      setInputContent("");
+    }
+
+    const tempId = "temp-" + Date.now();
 
     try {
-      // If no active conversation exists, create one first
-      // Bug #3 fix: create() already triggers the full AI pipeline (via initialMessage),
-      // and findOne returns all messages including the AI response.
-      // We must call loadConversations(false) before returning so the sidebar preview updates.
       if (!convId) {
         const newConv = await conversationsApi.create(textToSend);
         setConversations((prev) => [newConv, ...prev]);
         setActiveConversation(newConv);
         setMessages(newConv.messages || []);
-        loadConversations(false); // Bug #3 fix: refresh sidebar preview
+        syncCsatForConversation(newConv);
+        void refreshConversationList();
         return;
       }
 
       // Optimistically show user message
       const tempUserMsg: Message = {
-        id: "temp-" + Date.now(),
+        id: tempId,
         conversationId: convId,
         sender: "CUSTOMER",
         content: textToSend,
@@ -158,11 +233,22 @@ export default function ChatPage() {
       const updatedMessages = await conversationsApi.sendMessage(convId, textToSend);
       setMessages(updatedMessages);
 
-      // Refresh conversation list preview (fire-and-forget — sidebar update)
-      loadConversations(false).catch(console.error);
-    } catch (err: any) {
-      alert("Failed to send message: " + err.message);
+      // Refresh active conversation status (e.g. if escalated to WAITING_AGENT) and sidebar preview
+      conversationsApi
+        .getById(convId)
+        .then((conv) => {
+          setActiveConversation(conv);
+        })
+        .catch(console.error);
+      void refreshConversationList();
+    } catch (err: unknown) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      if (!customText) {
+        setInputContent((prev) => prev || textToSend);
+      }
+      setSendError("Failed to send message: " + getErrorMessage(err));
     } finally {
+      sendingRef.current = false;
       setSending(false);
       setTimeout(scrollToBottom, 50);
     }
@@ -181,15 +267,10 @@ export default function ChatPage() {
         category: "Human Escalation",
       });
 
-      // Bug #10 fix: Removed the second conversationsApi.sendMessage() call.
-      // That call triggered the full AI pipeline again, which detected "human_support_request"
-      // and tried to create a SECOND ticket + added a duplicate SYSTEM message.
-      // The ticket creation above already sets conversation status to WAITING_AGENT.
-      // We just reload the conversation to pick up the updated status.
       await loadConversationDetails(activeConversation.id);
       setEscalationNotice(`Ticket #${ticket.id.slice(0, 8)} created. Support team notified.`);
-    } catch (err: any) {
-      alert("Escalation failed: " + err.message);
+    } catch (err: unknown) {
+      alert("Escalation failed: " + getErrorMessage(err));
     } finally {
       setEscalating(false);
     }
@@ -469,7 +550,7 @@ export default function ChatPage() {
                                 ? msg.metadata.classification.intent.replace(/_/g, " ").toUpperCase()
                                 : "GENERAL FAQ"}
                             </span>
-                            {msg.metadata?.classification?.confidenceScore && (
+                            {typeof msg.metadata?.classification?.confidenceScore === "number" && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
                                 {Math.round(msg.metadata.classification.confidenceScore * 100)}% Confidence
                               </span>
@@ -627,7 +708,13 @@ export default function ChatPage() {
           </div>
 
           {/* Input Bar */}
-          <div className="p-4 border-t border-slate-800 bg-slate-900/50 backdrop-blur-md shrink-0">
+          <div className="p-4 border-t border-slate-800 bg-slate-900/50 backdrop-blur-md shrink-0 space-y-2">
+            {sendError && (
+              <div className="max-w-4xl mx-auto px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span>{sendError}</span>
+              </div>
+            )}
             <form onSubmit={handleSendMessage} className="max-w-4xl mx-auto flex items-center gap-2">
               <input
                 type="text"
