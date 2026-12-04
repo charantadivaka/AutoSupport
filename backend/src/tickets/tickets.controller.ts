@@ -26,6 +26,10 @@ import { UserPayloadDto } from '../auth/dto/auth-response.dto';
 import { TicketsService } from './tickets.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
+import { ReplyTicketDto } from './dto/reply-ticket.dto';
+import { ResolveTicketDto } from './dto/resolve-ticket.dto';
+import { SubmitFeedbackDto } from './dto/submit-feedback.dto';
+import { TicketsQueryDto } from './dto/tickets-query.dto';
 import { Idempotent } from '../common/idempotency/idempotency.decorator';
 
 @ApiTags('Tickets')
@@ -54,10 +58,14 @@ export class TicketsController {
   @ApiResponse({ status: 200, description: 'List of support tickets' })
   findAll(
     @CurrentUser() user: UserPayloadDto,
-    @Query('status') status?: TicketStatus,
-    @Query('priority') priority?: TicketPriority,
+    @Query() query: TicketsQueryDto,
   ) {
-    return this.ticketsService.findAll(user.id, user.role, status, priority);
+    return this.ticketsService.findAll(
+      user.id,
+      user.role,
+      query.status,
+      query.priority,
+    );
   }
 
   @Get(':id')
@@ -103,9 +111,9 @@ export class TicketsController {
   replyToTicket(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: UserPayloadDto,
-    @Body('content') content: string,
+    @Body() dto: ReplyTicketDto,
   ) {
-    return this.ticketsService.replyToTicket(id, user.id, content);
+    return this.ticketsService.replyToTicket(id, user.id, dto.content);
   }
 
   @Post(':id/resolve')
@@ -115,9 +123,9 @@ export class TicketsController {
   resolveTicket(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: UserPayloadDto,
-    @Body('resolutionNotes') resolutionNotes: string,
+    @Body() dto: ResolveTicketDto,
   ) {
-    return this.ticketsService.resolveTicket(id, user.id, resolutionNotes || 'Issue resolved by support representative.');
+    return this.ticketsService.resolveTicket(id, user.id, dto.resolutionNotes);
   }
 
   @Post(':id/feedback')
@@ -126,8 +134,8 @@ export class TicketsController {
   submitFeedback(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: UserPayloadDto,
-    @Body() body: { rating: number; comment?: string },
+    @Body() dto: SubmitFeedbackDto,
   ) {
-    return this.ticketsService.recordFeedback(id, user.id, body.rating, body.comment);
+    return this.ticketsService.recordFeedback(id, user.id, dto.rating, dto.comment);
   }
 }

@@ -29,6 +29,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserPayloadDto } from '../auth/dto/auth-response.dto';
 import { KnowledgeService } from './knowledge.service';
 import { MAX_UPLOAD_BYTES, multerFileFilter } from './services/file-upload.validator';
+import { SearchKnowledgeDto } from './dto/search-knowledge.dto';
+import { UploadDocumentDto } from './dto/upload-document.dto';
 
 @ApiTags('Knowledge')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -60,10 +62,10 @@ export class KnowledgeController {
   )
   uploadDocument(
     @UploadedFile() file: Express.Multer.File,
-    @Body('title') title: string,
+    @Body() dto: UploadDocumentDto,
     @CurrentUser() user: UserPayloadDto,
   ) {
-    return this.knowledgeService.uploadDocument(file, title, user.id);
+    return this.knowledgeService.uploadDocument(file, dto.title || '', user.id);
   }
 
   @Get('documents')
@@ -91,14 +93,15 @@ export class KnowledgeController {
   }
 
   @Post('search')
+  @Roles(Role.ADMIN, Role.AGENT)
   @Throttle({ ai: { limit: 10, ttl: 60000 } })
-  @ApiOperation({ summary: 'Execute pgvector semantic search query to test RAG retrieval' })
+  @ApiOperation({ summary: 'Execute pgvector semantic search query to test RAG retrieval (Admin/Agent)' })
   @ApiResponse({ status: 200, description: 'Retrieved chunks with similarity scores' })
-  async search(@Body() body: { query: string; limit?: number; threshold?: number }) {
+  async search(@Body() body: SearchKnowledgeDto) {
     return this.knowledgeService.searchSimilarChunks(
-      body.query,
-      body.limit || 4,
-      body.threshold || 0.5,
+      body.query.trim(),
+      body.limit ?? 4,
+      body.threshold ?? 0.5,
     );
   }
 }
