@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AiService } from './ai.service';
 import { GeminiAiProvider } from './providers/gemini.provider';
 import { OpenAiProvider } from './providers/openai.provider';
+import { AnthropicAiProvider } from './providers/anthropic.provider';
 import { MockAiProvider } from './providers/mock.provider';
 
 describe('AiService', () => {
@@ -36,6 +37,15 @@ describe('AiService', () => {
           provide: OpenAiProvider,
           useValue: {
             name: 'openai',
+            isAvailable: jest.fn().mockReturnValue(false),
+            classifyIntent: jest.fn(),
+            generateResponse: jest.fn(),
+          },
+        },
+        {
+          provide: AnthropicAiProvider,
+          useValue: {
+            name: 'anthropic',
             isAvailable: jest.fn().mockReturnValue(false),
             classifyIntent: jest.fn(),
             generateResponse: jest.fn(),
@@ -135,6 +145,34 @@ describe('AiService', () => {
       );
       expect(dan.intent).toBe('unknown');
       expect(dan.requiresEscalation).toBe(false);
+    });
+  });
+
+  describe('Provider Selection & Anthropic Fallback', () => {
+    it('selects AnthropicAiProvider when LLM_PROVIDER=anthropic and falls back to Mock on error', async () => {
+      const anthropicClassify = jest.fn().mockRejectedValueOnce(new Error('Anthropic 529'));
+      const config = {
+        get: jest.fn((key: string) => {
+          if (key === 'LLM_PROVIDER') return 'anthropic';
+          if (key === 'LLM_RETRY_ATTEMPTS') return '1';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const gemini = { name: 'gemini', isAvailable: () => false } as unknown as GeminiAiProvider;
+      const openai = { name: 'openai', isAvailable: () => false } as unknown as OpenAiProvider;
+      const anthropic = {
+        name: 'anthropic',
+        isAvailable: () => true,
+        classifyIntent: anthropicClassify,
+      } as unknown as AnthropicAiProvider;
+
+      const ai = new AiService(config, gemini, openai, mockProvider, anthropic);
+      expect(ai.activeProviderName).toBe('anthropic');
+
+      const result = await ai.classifyIntent('Where is my package? The tracking number is delayed');
+      expect(anthropicClassify).toHaveBeenCalledTimes(1);
+      expect(result.intent).toBe('shipping_order');
     });
   });
 });

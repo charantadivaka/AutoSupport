@@ -39,7 +39,7 @@ const ENV_SPECS: EnvSpec[] = [
   },
   {
     key: 'LLM_PROVIDER',
-    description: 'Active AI provider (gemini | openai | mock)',
+    description: 'Active AI provider (gemini | openai | anthropic | mock)',
     required: false,
     defaultValue: 'mock',
   },

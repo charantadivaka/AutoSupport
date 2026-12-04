@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   AiProvider,
@@ -9,6 +9,7 @@ import {
 } from './interfaces/ai-provider.interface';
 import { GeminiAiProvider } from './providers/gemini.provider';
 import { OpenAiProvider } from './providers/openai.provider';
+import { AnthropicAiProvider } from './providers/anthropic.provider';
 import { MockAiProvider } from './providers/mock.provider';
 import { retryTransient, withTimeout } from '../common/utils/retry';
 
@@ -24,6 +25,7 @@ export class AiService {
     private readonly geminiProvider: GeminiAiProvider,
     private readonly openAiProvider: OpenAiProvider,
     private readonly mockProvider: MockAiProvider,
+    @Optional() private readonly anthropicProvider?: AnthropicAiProvider,
   ) {
     const configured = (this.configService.get<string>('LLM_PROVIDER') || 'gemini').toLowerCase();
 
@@ -31,6 +33,8 @@ export class AiService {
       this.primaryProvider = this.geminiProvider;
     } else if (configured === 'openai' && this.openAiProvider.isAvailable()) {
       this.primaryProvider = this.openAiProvider;
+    } else if (configured === 'anthropic' && this.anthropicProvider?.isAvailable()) {
+      this.primaryProvider = this.anthropicProvider;
     } else {
       this.primaryProvider = this.mockProvider;
       this.logger.log(`Using MockAiProvider as primary AI engine (configured: ${configured})`);
