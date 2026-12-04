@@ -38,13 +38,13 @@ export class AuthService {
     // Securely hash password
     const passwordHash = await this.passwordService.hash(dto.password);
 
-    // Persist new user in database
+    // Persist new user in database (public registration always creates CUSTOMER)
     const user = await this.prisma.user.create({
       data: {
         name: dto.name.trim(),
         email: normalizedEmail,
         passwordHash,
-        role: dto.role || Role.CUSTOMER,
+        role: Role.CUSTOMER,
       },
       select: {
         id: true,

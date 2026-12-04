@@ -45,7 +45,7 @@ export class AuthController {
 
   @Post('register')
   @Throttle({ auth: { limit: 10, ttl: 60000 } })
-  @ApiOperation({ summary: 'Register a new customer, agent, or administrator' })
+  @ApiOperation({ summary: 'Register a new customer account' })
   @ApiResponse({ status: 201, description: 'User successfully registered', type: AuthResponseDto })
   @ApiResponse({ status: 400, description: 'Validation error' })
   @ApiResponse({ status: 409, description: 'Email already registered' })

@@ -1,10 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Role } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { PasswordService } from './password.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RegisterDto } from './dto/register.dto';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -82,6 +88,60 @@ describe('AuthService', () => {
       expect(result.accessToken).toBe('mock_jwt_token_xyz');
       expect(result.user.email).toBe('jane@example.com');
       expect(passwordService.hash).toHaveBeenCalledWith('password123');
+      expect(prisma.user.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            role: Role.CUSTOMER,
+          }),
+        }),
+      );
+    });
+
+    it('should always enforce Role.CUSTOMER even if an elevated role is injected', async () => {
+      (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+      (prisma.user.create as jest.Mock).mockResolvedValue({
+        id: mockUser.id,
+        name: mockUser.name,
+        email: mockUser.email,
+        role: Role.CUSTOMER,
+        createdAt: mockUser.createdAt,
+      });
+
+      const result = await service.register({
+        name: 'Jane Doe',
+        email: 'jane@example.com',
+        password: 'password123',
+        role: Role.ADMIN,
+      } as unknown as RegisterDto);
+
+      expect(result.user.role).toBe(Role.CUSTOMER);
+      expect(prisma.user.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            role: Role.CUSTOMER,
+          }),
+        }),
+      );
+    });
+
+    it('should reject role property via ValidationPipe on RegisterDto', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      });
+
+      await expect(
+        pipe.transform(
+          {
+            name: 'Jane Doe',
+            email: 'jane@example.com',
+            password: 'password123',
+            role: Role.ADMIN,
+          },
+          { type: 'body', metatype: RegisterDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should throw ConflictException if email is already taken', async () => {
