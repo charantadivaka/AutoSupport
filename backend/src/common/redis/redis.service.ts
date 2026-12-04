@@ -21,8 +21,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
     const isTestEnv =
       (this.configService?.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'test';
+    const allowRedisInTest =
+      (this.configService?.get<string>('ENABLE_REDIS_IN_TEST') ??
+        process.env.ENABLE_REDIS_IN_TEST) === 'true';
 
-    this.redisUrl = !isTestEnv && trimmed.length > 0 ? trimmed : undefined;
+    this.redisUrl =
+      (!isTestEnv || allowRedisInTest) && trimmed.length > 0 ? trimmed : undefined;
 
     if (this.redisUrl) {
       this.client = new Redis(this.redisUrl, {

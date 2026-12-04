@@ -47,8 +47,11 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
       this.configService?.get<string>('REDIS_URL') ?? process.env.REDIS_URL;
     const isTestEnv =
       (this.configService?.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'test';
+    const allowRedisInTest =
+      (this.configService?.get<string>('ENABLE_REDIS_IN_TEST') ??
+        process.env.ENABLE_REDIS_IN_TEST) === 'true';
 
-    if (isTestEnv || !redisUrl || !this.redisService?.isReady()) {
+    if ((isTestEnv && !allowRedisInTest) || !redisUrl || !this.redisService?.isReady()) {
       this.logger.log(
         'BullMQ worker not started (Redis unavailable or test mode); using async in-process fallback',
       );
