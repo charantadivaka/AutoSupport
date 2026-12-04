@@ -128,7 +128,7 @@ export class GuardrailsService {
       if (rule.pattern.test(input)) {
         flags.push(rule.id);
         this.logger.warn(
-          `Guardrail flag: rule=${rule.id} severity=${rule.severity} input="${input.slice(0, 80)}..."`,
+          `Guardrail flag: rule=${rule.id} severity=${rule.severity} length=${input.length}`,
         );
 
         if (rule.severity === 'CRITICAL' || rule.severity === 'HIGH') {

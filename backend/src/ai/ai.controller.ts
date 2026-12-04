@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, UseGuards } from '@nestjs/common';
+import { BadRequestException, Controller, Post, Get, Body, UseGuards } from '@nestjs/common';
 import {
   ApiTags,
   ApiOperation,
@@ -8,6 +8,7 @@ import {
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { GuardrailsService } from '../common/guardrails/guardrails.service';
 import { AiService } from './ai.service';
 import { ClassifyQueryDto } from './dto/classify-query.dto';
 
@@ -17,7 +18,10 @@ import { ClassifyQueryDto } from './dto/classify-query.dto';
 @ApiCookieAuth()
 @Controller('ai')
 export class AiController {
-  constructor(private readonly aiService: AiService) {}
+  constructor(
+    private readonly aiService: AiService,
+    private readonly guardrails: GuardrailsService,
+  ) {}
 
   @Get('provider-info')
   @ApiOperation({ summary: 'Get current AI provider status and active model configuration' })
@@ -49,8 +53,16 @@ export class AiController {
   @Throttle({ ai: { limit: 10, ttl: 60000 } })
   @ApiOperation({ summary: 'Classify customer message intent and assess escalation urgency' })
   @ApiResponse({ status: 200, description: 'Structured intent classification output' })
+  @ApiResponse({ status: 400, description: 'Message blocked by content safety guardrails' })
   @ApiResponse({ status: 429, description: 'Too Many Requests - AI rate limit exceeded' })
   async classifyQuery(@Body() dto: ClassifyQueryDto) {
+    const scanResult = this.guardrails.scan(dto.message);
+    if (!scanResult.safe) {
+      throw new BadRequestException(
+        scanResult.reason || 'Message blocked by content safety guardrails.',
+      );
+    }
+
     const classification = await this.aiService.classifyIntent(dto.message);
     return {
       query: dto.message,

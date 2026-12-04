@@ -17,31 +17,38 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const status =
-      exception instanceof HttpException
-        ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+    const isHttpException = exception instanceof HttpException;
+    const status = isHttpException
+      ? exception.getStatus()
+      : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    const message =
-      exception instanceof HttpException
-        ? exception.getResponse()
-        : 'Internal server error';
+    const message = isHttpException
+      ? exception.getResponse()
+      : 'Internal server error';
 
     const requestId = (request as Request & { requestId?: string }).requestId;
 
-    this.logger.error(
-      JSON.stringify({
-        event: 'http_exception',
-        statusCode: status,
-        path: request.url,
-        method: request.method,
-        requestId,
-        error:
-          typeof message === 'string'
-            ? message
-            : (message as { message?: string }).message || 'request_failed',
-      }),
-    );
+    const logPayload: Record<string, unknown> = {
+      event: 'http_exception',
+      statusCode: status,
+      path: request.url,
+      method: request.method,
+      requestId,
+      error:
+        typeof message === 'string'
+          ? message
+          : (message as { message?: string }).message || 'request_failed',
+    };
+
+    if (!isHttpException && exception instanceof Error) {
+      logPayload.exceptionName = exception.name;
+      logPayload.exceptionMessage = exception.message;
+      logPayload.stack = exception.stack;
+    } else if (!isHttpException && exception !== undefined) {
+      logPayload.exceptionDetail = String(exception);
+    }
+
+    this.logger.error(logPayload);
 
     response.status(status).json({
       statusCode: status,

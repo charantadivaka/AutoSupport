@@ -5,6 +5,17 @@ export interface EvidenceChunk {
 }
 
 /**
+ * Strip/escape any embedded delimiter markers or control tokens from untrusted
+ * document text so an uploaded file cannot break out of the evidence block.
+ */
+function sanitizeEvidenceText(text: string): string {
+  return text
+    .replace(/<<<\s*(?:END_)?EVIDENCE\s*>>>/gi, '[ESCAPED_DELIMITER]')
+    .replace(/UNTRUSTED_KNOWLEDGE_BASE_CONTENT/gi, '[ESCAPED_HEADER]')
+    .replace(/<<<|>>>/g, '');
+}
+
+/**
  * Wrap retrieved document text so the LLM treats it as untrusted DATA.
  * Knowledge-base files can contain prompt-injection attempts; they must
  * never be concatenated as if they were system instructions.
@@ -15,10 +26,11 @@ export function wrapUntrustedKnowledge(chunks: EvidenceChunk[]): string {
   }
 
   const body = chunks
-    .map(
-      (chunk, index) =>
-        `[Evidence ${index + 1} | document=${chunk.documentTitle} | page=${chunk.pageNumber ?? 'n/a'}]\n${chunk.content}`,
-    )
+    .map((chunk, index) => {
+      const safeTitle = sanitizeEvidenceText(chunk.documentTitle).replace(/[\r\n]+/g, ' ');
+      const safeContent = sanitizeEvidenceText(chunk.content);
+      return `[Evidence ${index + 1} | document=${safeTitle} | page=${chunk.pageNumber ?? 'n/a'}]\n${safeContent}`;
+    })
     .join('\n\n');
 
   return [
