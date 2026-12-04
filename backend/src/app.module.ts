@@ -10,6 +10,7 @@ import { TicketsModule } from './tickets/tickets.module';
 import { AiModule } from './ai/ai.module';
 import { KnowledgeModule } from './knowledge/knowledge.module';
 import { AnalyticsModule } from './analytics/analytics.module';
+import { RealtimeModule } from './realtime/realtime.module';
 import { RedisModule } from './common/redis/redis.module';
 import { RedisThrottlerStorage } from './common/redis/redis-throttler.storage';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
@@ -65,6 +66,7 @@ import { validateEnvironment } from './common/config/env.validation';
     AiModule,
     KnowledgeModule,
     AnalyticsModule,
+    RealtimeModule,
   ],
   providers: [
     {

@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { ConversationStatus, MessageSender, Role, TicketPriority, TicketStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,6 +11,7 @@ import { AiService } from '../ai/ai.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { KnowledgeService, RetrievedChunk } from '../knowledge/knowledge.service';
 import { GuardrailsService } from '../common/guardrails/guardrails.service';
+import { RealtimeService } from '../realtime/realtime.service';
 import { wrapUntrustedKnowledge } from '../common/security/untrusted-context';
 import {
   assessEvidenceSufficiency,
@@ -35,6 +37,7 @@ export class ConversationsService {
     private readonly ticketsService: TicketsService,
     private readonly knowledgeService: KnowledgeService,
     private readonly guardrails: GuardrailsService,
+    @Optional() private readonly realtimeService?: RealtimeService,
   ) {}
 
   async createConversation(
@@ -247,6 +250,9 @@ export class ConversationsService {
             },
           },
         });
+        this.realtimeService?.emitConversationUpdate(conversationId, {
+          reason: 'guardrail_blocked',
+        });
         return this.prisma.message.findMany({
           where: { conversationId },
           orderBy: { createdAt: 'asc' },
@@ -446,6 +452,21 @@ export class ConversationsService {
           },
         });
       }
+    }
+
+    this.realtimeService?.emitConversationUpdate(conversationId, {
+      reason: hasActiveHumanHandoff ? 'customer_message' : 'ai_reply',
+    });
+
+    const activeTicket = (conversation.tickets || []).find(
+      (t) => t.status !== TicketStatus.RESOLVED,
+    );
+    if (sender === MessageSender.CUSTOMER && activeTicket) {
+      this.realtimeService?.emitTicketUpdate('ticket.updated', activeTicket.id, {
+        conversationId,
+        status: activeTicket.status,
+        reason: 'customer_message',
+      });
     }
 
     // Return the updated message list with sources included

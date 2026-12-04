@@ -5,6 +5,7 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import {
   ConversationStatus,
@@ -15,6 +16,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
+import { RealtimeService } from '../realtime/realtime.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
 import {
@@ -54,6 +56,7 @@ export class TicketsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly aiService: AiService,
+    @Optional() private readonly realtimeService?: RealtimeService,
   ) {}
 
   async createTicket(
@@ -174,6 +177,17 @@ export class TicketsService {
       });
 
       this.logger.log(`Created support ticket ${ticket.id} for customer ${ticketCustomerId}`);
+      this.realtimeService?.emitTicketUpdate('ticket.created', ticket.id, {
+        conversationId: ticket.conversationId,
+        status: ticket.status,
+        reason: 'created',
+      });
+      if (ticket.conversationId) {
+        this.realtimeService?.emitConversationUpdate(ticket.conversationId, {
+          status: ConversationStatus.WAITING_AGENT,
+          reason: 'escalated',
+        });
+      }
       return ticket;
     } catch (err: any) {
       if (dto.conversationId && err?.code === 'P2002') {
@@ -310,6 +324,17 @@ export class TicketsService {
     });
 
     this.logger.log(`Ticket ${id} updated by ${role} ${userId}`);
+    this.realtimeService?.emitTicketUpdate('ticket.updated', updated.id, {
+      conversationId: updated.conversationId,
+      status: updated.status,
+      reason: 'updated',
+    });
+    if (updated.conversationId && updated.status === TicketStatus.RESOLVED) {
+      this.realtimeService?.emitConversationUpdate(updated.conversationId, {
+        status: ConversationStatus.RESOLVED,
+        reason: 'resolved',
+      });
+    }
     return updated;
   }
 
@@ -360,6 +385,17 @@ export class TicketsService {
     });
 
     this.logger.log(`Ticket ${id} claimed by agent ${agentId}`);
+    this.realtimeService?.emitTicketUpdate('ticket.updated', updated.id, {
+      conversationId: updated.conversationId,
+      status: updated.status,
+      reason: 'claimed',
+    });
+    if (updated.conversationId) {
+      this.realtimeService?.emitConversationUpdate(updated.conversationId, {
+        status: ConversationStatus.ACTIVE,
+        reason: 'agent_joined',
+      });
+    }
     return updated;
   }
 
@@ -421,6 +457,15 @@ export class TicketsService {
     });
 
     this.logger.log(`Agent ${agentId} posted reply to Ticket ${id} in Conversation ${conversationId}`);
+    this.realtimeService?.emitTicketUpdate('ticket.updated', id, {
+      conversationId,
+      status: TicketStatus.WAITING_FOR_CUSTOMER,
+      reason: 'replied',
+    });
+    this.realtimeService?.emitConversationUpdate(conversationId, {
+      status: ConversationStatus.ACTIVE,
+      reason: 'agent_reply',
+    });
 
     return this.findOne(id, agentId, Role.AGENT);
   }
@@ -468,6 +513,17 @@ export class TicketsService {
     });
 
     this.logger.log(`Ticket ${id} resolved by agent ${agentId}`);
+    this.realtimeService?.emitTicketUpdate('ticket.updated', updated.id, {
+      conversationId: updated.conversationId,
+      status: updated.status,
+      reason: 'resolved',
+    });
+    if (updated.conversationId) {
+      this.realtimeService?.emitConversationUpdate(updated.conversationId, {
+        status: ConversationStatus.RESOLVED,
+        reason: 'resolved',
+      });
+    }
     return updated;
   }
 

@@ -429,6 +429,12 @@ export const analyticsApi = {
   getOverview: () => apiFetch<AnalyticsOverview>("/analytics/overview"),
 };
 
+export const realtimeApi = {
+  conversationStreamUrl: (conversationId: string) =>
+    `${API_BASE}/realtime/conversations/${conversationId}/stream`,
+  ticketsStreamUrl: () => `${API_BASE}/realtime/tickets/stream`,
+};
+
 export interface EvaluationTestCase {
   id: string;
   query: string;

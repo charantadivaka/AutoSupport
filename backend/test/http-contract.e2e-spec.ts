@@ -561,5 +561,16 @@ describe('HTTP Contract & Workflow E2E (Supertest)', () => {
       .expect(200);
     expect(Array.isArray(ticketListRes.body.data)).toBe(true);
     expect(ticketListRes.body.meta.total).toBeGreaterThanOrEqual(1);
+
+    // 12. Real-time SSE guards & IDOR protection
+    await request(app.getHttpServer()).get('/api/realtime/tickets/stream').expect(401);
+    await request(app.getHttpServer())
+      .get('/api/realtime/tickets/stream')
+      .set('Authorization', `Bearer ${custAToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/realtime/conversations/${convId}/stream`)
+      .set('Authorization', `Bearer ${custBToken}`)
+      .expect(403);
   });
 });

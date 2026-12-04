@@ -16,7 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
-import { PaginationMeta, Ticket, ticketsApi } from "../../lib/api";
+import { PaginationMeta, Ticket, realtimeApi, ticketsApi } from "../../lib/api";
 
 function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "An unexpected error occurred";
@@ -110,6 +110,61 @@ export default function AgentInboxPage() {
 
     return () => {
       cancelled = true;
+    };
+  }, [isAuthenticated, user?.role, statusFilter, ticketPage, applySelectedTicket]);
+
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      (user?.role !== "ADMIN" && user?.role !== "AGENT") ||
+      typeof EventSource === "undefined"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const eventSource = new EventSource(realtimeApi.ticketsStreamUrl(), {
+      withCredentials: true,
+    });
+
+    const handleTicketEvent = (event: MessageEvent<string>) => {
+      if (cancelled) return;
+      let eventTicketId: string | undefined;
+      try {
+        const parsed = JSON.parse(event.data) as { ticketId?: string };
+        eventTicketId = parsed.ticketId;
+      } catch {
+        eventTicketId = undefined;
+      }
+
+      ticketsApi
+        .getAll(statusFilter || undefined, undefined, ticketPage)
+        .then(async (res) => {
+          if (cancelled) return;
+          setTickets(res.data);
+          setTicketMeta(res.meta);
+
+          const activeId = selectedTicketIdRef.current;
+          if (activeId && (!eventTicketId || eventTicketId === activeId)) {
+            const detail = await ticketsApi.getById(activeId);
+            if (!cancelled) {
+              applySelectedTicket(detail);
+            }
+          }
+        })
+        .catch(() => {
+          // Ignore transient SSE refresh errors
+        });
+    };
+
+    eventSource.addEventListener("ticket.created", handleTicketEvent);
+    eventSource.addEventListener("ticket.updated", handleTicketEvent);
+
+    return () => {
+      cancelled = true;
+      eventSource.removeEventListener("ticket.created", handleTicketEvent);
+      eventSource.removeEventListener("ticket.updated", handleTicketEvent);
+      eventSource.close();
     };
   }, [isAuthenticated, user?.role, statusFilter, ticketPage, applySelectedTicket]);
 

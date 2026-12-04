@@ -25,6 +25,7 @@ import {
   Message,
   PaginationMeta,
   conversationsApi,
+  realtimeApi,
   ticketsApi,
 } from "../../lib/api";
 
@@ -165,7 +166,8 @@ export default function ChatPage() {
     }
 
     let cancelled = false;
-    const interval = setInterval(() => {
+
+    const refreshThread = () => {
       if (sendingRef.current) return;
       conversationsApi
         .getById(activeConversationId)
@@ -173,17 +175,31 @@ export default function ChatPage() {
           if (cancelled || sendingRef.current) return;
           setActiveConversation(conv);
           setMessages(conv.messages || []);
+          setCsatSubmitted((conv.messages || []).some((m) => Boolean(m.feedback)));
           setConversations((prev) =>
             prev.map((c) => (c.id === conv.id ? { ...c, status: conv.status, updatedAt: conv.updatedAt } : c)),
           );
         })
         .catch(() => {
-          // Ignore transient polling errors
+          // Ignore transient polling/refresh errors
         });
-    }, 5000);
+    };
+
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== "undefined") {
+      eventSource = new EventSource(realtimeApi.conversationStreamUrl(activeConversationId), {
+        withCredentials: true,
+      });
+      eventSource.addEventListener("conversation.updated", refreshThread);
+    }
+
+    // Fallback safety poll in case cross-origin SSE cookies are unavailable
+    const interval = setInterval(refreshThread, 15000);
 
     return () => {
       cancelled = true;
+      eventSource?.removeEventListener("conversation.updated", refreshThread);
+      eventSource?.close();
       clearInterval(interval);
     };
   }, [isAuthenticated, activeConversationId, activeConversationStatus]);
