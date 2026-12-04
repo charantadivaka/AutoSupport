@@ -146,7 +146,7 @@ export default function AnalyticsDashboardPage() {
                 Executive Support Analytics
               </span>
               <span className="text-[10px] text-indigo-400 font-mono ml-2">
-                Phase 7 Real-Time Telemetry
+                Real-Time Support Telemetry
               </span>
             </div>
           </div>
@@ -262,13 +262,22 @@ export default function AnalyticsDashboardPage() {
                 <div>
                   <div className="flex items-baseline gap-2">
                     <span className="text-3xl font-extrabold text-amber-400 font-mono">
-                      {data.csat.averageRating}
+                      {data.csat.averageRating !== null ? data.csat.averageRating : "N/A"}
                     </span>
-                    <span className="text-xs text-slate-400">/ 5.0</span>
+                    {data.csat.averageRating !== null && (
+                      <span className="text-xs text-slate-400">/ 5.0</span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 mt-2 text-amber-400 text-xs">
                     {[1, 2, 3, 4, 5].map((s) => (
-                      <span key={s} className={s <= Math.round(data.csat.averageRating) ? "opacity-100" : "opacity-30"}>
+                      <span
+                        key={s}
+                        className={
+                          data.csat.averageRating !== null && s <= Math.round(data.csat.averageRating)
+                            ? "opacity-100"
+                            : "opacity-30"
+                        }
+                      >
                         ★
                       </span>
                     ))}
@@ -329,7 +338,7 @@ export default function AnalyticsDashboardPage() {
                       <div className="w-full bg-slate-800/80 rounded-full h-2 overflow-hidden">
                         <div
                           className="bg-indigo-500 h-2 rounded-full transition-all"
-                          style={{ width: `${Math.max(4, item.percentage)}%` }}
+                          style={{ width: `${item.count > 0 ? Math.max(4, item.percentage) : 0}%` }}
                         />
                       </div>
                     </div>

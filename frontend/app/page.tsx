@@ -11,7 +11,6 @@ import {
   Database,
   Layers,
   CheckCircle2,
-  Clock,
   Sparkles,
   RefreshCw,
   ExternalLink,
@@ -23,10 +22,11 @@ import {
   FlaskConical,
 } from "lucide-react";
 import { useAuth } from "../context/auth-context";
-import { authApi } from "../lib/api";
+import { API_BASE, SWAGGER_DOCS_URL, authApi } from "../lib/api";
 
-// Bug #31 fix: Use NEXT_PUBLIC_API_URL so health check works in Docker/production
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
+function getErrorMessage(err: unknown, fallback = "An unexpected error occurred"): string {
+  return err instanceof Error ? err.message : fallback;
+}
 
 interface HealthData {
   service: string;
@@ -67,8 +67,8 @@ export default function Home() {
       }
       const data = await res.json();
       setHealth(data);
-    } catch (err: any) {
-      setError(err.message || "Failed to connect to backend");
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, "Failed to connect to backend"));
       setHealth(null);
     } finally {
       setLoading(false);
@@ -76,9 +76,40 @@ export default function Home() {
   };
 
   useEffect(() => {
-    fetchHealth();
-    const interval = setInterval(fetchHealth, 10000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+
+    const loadHealth = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/health`);
+        if (!res.ok) {
+          throw new Error(`HTTP error ${res.status}`);
+        }
+        const data: HealthData = await res.json();
+        if (!cancelled) {
+          setError(null);
+          setHealth(data);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setError(getErrorMessage(err, "Failed to connect to backend"));
+          setHealth(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadHealth();
+    const interval = setInterval(() => {
+      void loadHealth();
+    }, 10000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
   const testRbac = async (type: "admin" | "agent") => {
@@ -94,12 +125,13 @@ export default function Home() {
         status: "success",
         message: `${res.message} (Role: ${res.user.role})`,
       });
-    } catch (err: any) {
-      const isForbidden = err.message.toLowerCase().includes("access denied") || err.message.includes("403");
+    } catch (err: unknown) {
+      const message = getErrorMessage(err);
+      const isForbidden = message.toLowerCase().includes("access denied") || message.includes("403");
       setRbacResult({
         endpoint: `/api/auth/${type}-only-test`,
         status: isForbidden ? "forbidden" : "unauthorized",
-        message: err.message,
+        message,
       });
     } finally {
       setTestingRbac(false);
@@ -121,7 +153,7 @@ export default function Home() {
                   AutoSupport AI
                 </span>
                 <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-medium">
-                  Phase 3 Verified
+                  Enterprise v1.0
                 </span>
               </div>
               <p className="text-xs text-slate-400">Enterprise AI Support & RAG Escalation</p>
@@ -165,7 +197,7 @@ export default function Home() {
               <span>AI Benchmark</span>
             </Link>
             <a
-              href="http://localhost:4000/api/docs"
+              href={SWAGGER_DOCS_URL}
               target="_blank"
               rel="noreferrer"
               className="hidden sm:flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white px-3 py-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 border border-slate-700/60 transition-all"
@@ -176,7 +208,10 @@ export default function Home() {
             </a>
 
             {/* Health pill */}
-            <div className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-xs">
+            <div
+              title={error ?? undefined}
+              className="hidden md:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-xs"
+            >
               <span
                 className={`w-2 h-2 rounded-full ${
                   health
@@ -261,7 +296,7 @@ export default function Home() {
         <section className="text-center space-y-4 max-w-3xl mx-auto pt-4">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-xs font-medium">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Phase 2 Verified • Argon2/Bcrypt + JWT Sessions + Strict RBAC Guards</span>
+            <span>Production Ready • Bcrypt + JWT Sessions + Strict RBAC Guards</span>
           </div>
           <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-white">
             AI Customer Support{" "}
@@ -385,7 +420,7 @@ export default function Home() {
                     health ? "bg-emerald-400" : "bg-rose-400"
                   }`}
                 />
-                <span>{health ? "NestJS API :4000" : "Offline"}</span>
+                <span>{health ? "NestJS API Online" : "Offline"}</span>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">Modular monolith REST server</p>
             </div>
@@ -413,7 +448,7 @@ export default function Home() {
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
                 <a
-                  href="http://localhost:4000/api/docs"
+                  href={SWAGGER_DOCS_URL}
                   target="_blank"
                   rel="noreferrer"
                   className="text-indigo-400 hover:underline"
@@ -627,7 +662,7 @@ export default function Home() {
 
       {/* Footer */}
       <footer className="border-t border-slate-800 py-6 text-center text-xs text-slate-500">
-        AutoSupport AI • Built for Placement Interviews • Phase 2 Authentication & RBAC Verified
+        AutoSupport AI • Enterprise Support &amp; RAG Platform • JWT Auth &amp; RBAC Enforced
       </footer>
     </div>
   );

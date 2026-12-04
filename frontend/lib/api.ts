@@ -1,6 +1,7 @@
 // Frontend API client for communicating with NestJS backend
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
+export const SWAGGER_DOCS_URL = `${API_BASE.replace(/\/+$/, "")}/docs`;
 
 export interface User {
   id: string;
@@ -16,15 +17,42 @@ export interface AuthResponse {
   user: User;
 }
 
+export interface Feedback {
+  id: string;
+  messageId: string;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+}
+
+export interface MessageMetadata {
+  classification?: {
+    intent?: string;
+    urgency?: string;
+    requiresEscalation?: boolean;
+    confidenceScore?: number;
+    reasoning?: string;
+    suggestedAction?: string;
+  };
+  modelUsed?: string;
+  latencyMs?: number;
+  tokensUsed?: number;
+  retrievedChunkCount?: number;
+  blocked?: boolean;
+  escalated?: boolean;
+  intent?: string;
+  [key: string]: unknown;
+}
+
 export interface Message {
   id: string;
   conversationId: string;
   sender: "CUSTOMER" | "AI" | "AGENT" | "SYSTEM";
   content: string;
-  metadata?: any;
+  metadata?: MessageMetadata | null;
   createdAt: string;
   sources?: MessageSource[];
-  feedback?: any;
+  feedback?: Feedback | null;
 }
 
 export interface Conversation {
@@ -194,7 +222,7 @@ export const ticketsApi = {
     }),
 
   submitFeedback: (id: string, rating: number, comment?: string) =>
-    apiFetch<any>(`/tickets/${id}/feedback`, {
+    apiFetch<Feedback>(`/tickets/${id}/feedback`, {
       method: "POST",
       body: JSON.stringify({ rating, comment }),
     }),
@@ -337,7 +365,7 @@ export interface AnalyticsOverview {
     avgResolutionTimeMinutes: number;
   };
   csat: {
-    averageRating: number;
+    averageRating: number | null;
     totalRatings: number;
     distribution: {
       star1: number;

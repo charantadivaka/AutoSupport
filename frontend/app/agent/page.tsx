@@ -1,26 +1,34 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Headphones,
   ShieldCheck,
   CheckCircle2,
-  Clock,
-  AlertTriangle,
   ArrowLeft,
   User,
   MessageSquare,
   FileText,
   RefreshCw,
   Send,
-  AlertCircle,
-  Tag,
   Check,
   Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
-import { Ticket, ticketsApi, conversationsApi } from "../../lib/api";
+import { Ticket, ticketsApi } from "../../lib/api";
+
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : "An unexpected error occurred";
+}
+
+function resolveNextSelectionId(data: Ticket[], preferredId: string | null): string | null {
+  if (data.length === 0) return null;
+  if (preferredId && data.some((t) => t.id === preferredId)) {
+    return preferredId;
+  }
+  return data[0].id;
+}
 
 export default function AgentInboxPage() {
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -31,39 +39,75 @@ export default function AgentInboxPage() {
   const [updating, setUpdating] = useState<boolean>(false);
   const [agentReply, setAgentReply] = useState<string>("");
   const [resolutionNotes, setResolutionNotes] = useState<string>("");
+  const selectedTicketIdRef = useRef<string | null>(null);
+
+  const applySelectedTicket = useCallback((ticket: Ticket | null) => {
+    selectedTicketIdRef.current = ticket?.id ?? null;
+    setSelectedTicket(ticket);
+    setResolutionNotes(ticket?.resolutionNotes || "");
+  }, []);
+
+  const loadTicketDetails = useCallback(async (id: string) => {
+    try {
+      const ticket = await ticketsApi.getById(id);
+      applySelectedTicket(ticket);
+    } catch (err: unknown) {
+      console.error("Failed to load ticket details", err);
+    }
+  }, [applySelectedTicket]);
 
   const loadTickets = async (filter?: string) => {
     setLoading(true);
     try {
       const data = await ticketsApi.getAll(filter || undefined);
       setTickets(data);
-      if (data.length > 0) {
-        loadTicketDetails(data[0].id);
+      const targetId = resolveNextSelectionId(data, selectedTicketIdRef.current);
+      if (targetId) {
+        await loadTicketDetails(targetId);
       } else {
-        setSelectedTicket(null);
+        applySelectedTicket(null);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to load tickets", err);
     } finally {
       setLoading(false);
     }
   };
 
-  const loadTicketDetails = async (id: string) => {
-    try {
-      const ticket = await ticketsApi.getById(id);
-      setSelectedTicket(ticket);
-      setResolutionNotes(ticket.resolutionNotes || "");
-    } catch (err: any) {
-      console.error("Failed to load ticket details", err);
-    }
-  };
-
   useEffect(() => {
-    if (isAuthenticated) {
-      loadTickets(statusFilter);
+    if (!isAuthenticated || (user?.role !== "ADMIN" && user?.role !== "AGENT")) {
+      return;
     }
-  }, [isAuthenticated, statusFilter]);
+
+    let cancelled = false;
+    ticketsApi
+      .getAll(statusFilter || undefined)
+      .then(async (data) => {
+        if (cancelled) return;
+        setTickets(data);
+        const targetId = resolveNextSelectionId(data, selectedTicketIdRef.current);
+        if (targetId) {
+          const ticket = await ticketsApi.getById(targetId);
+          if (!cancelled) {
+            applySelectedTicket(ticket);
+          }
+        } else {
+          applySelectedTicket(null);
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("Failed to load tickets", err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, user?.role, statusFilter, applySelectedTicket]);
 
   const handleUpdateStatus = async (status: "OPEN" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "RESOLVED") => {
     if (!selectedTicket) return;
@@ -73,10 +117,10 @@ export default function AgentInboxPage() {
         status,
         resolutionNotes: resolutionNotes || undefined,
       });
-      setSelectedTicket(updated);
+      applySelectedTicket(updated);
       setTickets((prev) => prev.map((t) => (t.id === updated.id ? { ...t, status: updated.status } : t)));
-    } catch (err: any) {
-      alert("Failed to update ticket: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to update ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -87,7 +131,7 @@ export default function AgentInboxPage() {
     setUpdating(true);
     try {
       const updated = await ticketsApi.claim(selectedTicket.id);
-      setSelectedTicket(updated);
+      applySelectedTicket(updated);
       setTickets((prev) =>
         prev.map((t) =>
           t.id === updated.id
@@ -95,8 +139,8 @@ export default function AgentInboxPage() {
             : t,
         ),
       );
-    } catch (err: any) {
-      alert("Failed to claim ticket: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to claim ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -109,12 +153,12 @@ export default function AgentInboxPage() {
     try {
       const updated = await ticketsApi.reply(selectedTicket.id, agentReply.trim());
       setAgentReply("");
-      setSelectedTicket(updated);
+      applySelectedTicket(updated);
       setTickets((prev) =>
         prev.map((t) => (t.id === updated.id ? { ...t, status: updated.status } : t)),
       );
-    } catch (err: any) {
-      alert("Failed to send reply: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to send reply: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -128,12 +172,12 @@ export default function AgentInboxPage() {
         selectedTicket.id,
         resolutionNotes || "Issue resolved by customer support representative.",
       );
-      setSelectedTicket(updated);
+      applySelectedTicket(updated);
       setTickets((prev) =>
         prev.map((t) => (t.id === updated.id ? { ...t, status: "RESOLVED" } : t)),
       );
-    } catch (err: any) {
-      alert("Failed to resolve ticket: " + err.message);
+    } catch (err: unknown) {
+      alert("Failed to resolve ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -212,7 +256,7 @@ export default function AgentInboxPage() {
             </div>
             <div>
               <span className="font-bold text-sm text-white">Support Agent Inbox</span>
-              <span className="text-[10px] text-purple-400 ml-2">Phase 3 Escalation Dashboard</span>
+              <span className="text-[10px] text-purple-400 ml-2">Escalation &amp; Support Console</span>
             </div>
           </div>
         </div>
@@ -409,7 +453,7 @@ export default function AgentInboxPage() {
                   {selectedTicket.description}
                 </p>
 
-                {/* Phase 6 AI Conversation Synopsis & Recommendation Card */}
+                {/* AI Conversation Synopsis & Recommendation Card */}
                 {selectedTicket.conversationSummary && (
                   <div className="mb-3 p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 text-xs space-y-2 shadow-lg shadow-purple-950/20">
                     <div className="flex items-center gap-2 text-purple-300 font-semibold text-xs">
