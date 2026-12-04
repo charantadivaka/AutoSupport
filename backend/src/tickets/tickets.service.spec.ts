@@ -32,25 +32,30 @@ describe('TicketsService', () => {
         TicketsService,
         {
           provide: PrismaService,
-          useValue: {
-            ticket: {
-              findFirst: jest.fn(),
-              create: jest.fn(),
-              findMany: jest.fn(),
-              findUnique: jest.fn(),
-              update: jest.fn(),
-            },
-            conversation: {
-              update: jest.fn(),
-            },
-            message: {
-              findMany: jest.fn(),
-              create: jest.fn(),
-            },
-            feedback: {
-              upsert: jest.fn(),
-            },
-          },
+          useValue: (() => {
+            const prismaMock: any = {
+              ticket: {
+                findFirst: jest.fn(),
+                create: jest.fn(),
+                findMany: jest.fn(),
+                findUnique: jest.fn(),
+                update: jest.fn(),
+              },
+              conversation: {
+                findUnique: jest.fn(),
+                update: jest.fn(),
+              },
+              message: {
+                findMany: jest.fn(),
+                create: jest.fn(),
+              },
+              feedback: {
+                upsert: jest.fn(),
+              },
+            };
+            prismaMock.$transaction = jest.fn((cb: (tx: any) => any) => cb(prismaMock));
+            return prismaMock;
+          })(),
         },
         {
           provide: AiService,
@@ -76,6 +81,10 @@ describe('TicketsService', () => {
 
   describe('createTicket', () => {
     it('should be idempotent and return existing ticket if already active for conversation', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
       (prisma.ticket.findFirst as jest.Mock).mockResolvedValue(mockTicket);
 
       const result = await service.createTicket(mockCustomer.id, {
@@ -89,6 +98,10 @@ describe('TicketsService', () => {
     });
 
     it('should create a new ticket when none exists', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
       (prisma.ticket.findFirst as jest.Mock).mockResolvedValue(null);
       (prisma.ticket.create as jest.Mock).mockResolvedValue(mockTicket);
       (prisma.conversation.update as jest.Mock).mockResolvedValue({});
@@ -99,7 +112,91 @@ describe('TicketsService', () => {
         description: 'Item broken',
       });
 
+      expect(prisma.$transaction).toHaveBeenCalled();
       expect(prisma.ticket.create).toHaveBeenCalled();
+      expect(result.id).toBe(mockTicket.id);
+    });
+
+    it('should throw NotFoundException if conversationId does not exist', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.createTicket(mockCustomer.id, {
+          conversationId: 'missing-conv',
+          subject: 'Refund',
+          description: 'Help',
+        }),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(prisma.ticket.create).not.toHaveBeenCalled();
+    });
+
+    it('should throw ForbiddenException if customer tries to open ticket on another customer conversation', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-other',
+        customerId: 'other-customer-id',
+      });
+
+      await expect(
+        service.createTicket(
+          mockCustomer.id,
+          {
+            conversationId: 'conv-other',
+            subject: 'Hijack',
+            description: 'Exfiltrate summary',
+          },
+          Role.CUSTOMER,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(aiService.generateSynopsis).not.toHaveBeenCalled();
+      expect(prisma.ticket.create).not.toHaveBeenCalled();
+    });
+
+    it('should allow AGENT to create ticket on customer conversation and assign ticket to conversation owner', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
+      (prisma.ticket.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.ticket.create as jest.Mock).mockResolvedValue(mockTicket);
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+
+      await service.createTicket(
+        'agent-1',
+        {
+          conversationId: 'conv-123',
+          subject: 'Agent escalation',
+          description: 'Follow-up ticket',
+        },
+        Role.AGENT,
+      );
+
+      expect(prisma.ticket.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            customerId: mockCustomer.id,
+          }),
+        }),
+      );
+    });
+
+    it('should return winning ticket if concurrent P2002 unique constraint race occurs', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
+      (prisma.ticket.findFirst as jest.Mock)
+        .mockResolvedValueOnce(null) // fast-path check
+        .mockResolvedValueOnce(mockTicket); // post-P2002 lookup
+      (prisma.$transaction as jest.Mock).mockRejectedValueOnce({ code: 'P2002' });
+
+      const result = await service.createTicket(mockCustomer.id, {
+        conversationId: 'conv-123',
+        subject: 'Refund for order',
+        description: 'Item broken',
+      });
+
       expect(result.id).toBe(mockTicket.id);
     });
   });

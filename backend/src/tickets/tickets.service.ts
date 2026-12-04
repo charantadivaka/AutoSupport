@@ -17,6 +17,12 @@ import { AiService } from '../ai/ai.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
 
+const ACTIVE_TICKET_STATUSES: TicketStatus[] = [
+  TicketStatus.OPEN,
+  TicketStatus.IN_PROGRESS,
+  TicketStatus.WAITING_FOR_CUSTOMER,
+];
+
 @Injectable()
 export class TicketsService {
   private readonly logger = new Logger(TicketsService.name);
@@ -26,19 +32,39 @@ export class TicketsService {
     private readonly aiService: AiService,
   ) {}
 
-  async createTicket(customerId: string, dto: CreateTicketDto) {
-    // 1. Idempotency Check: prevent duplicate active tickets for the same conversation
+  async createTicket(
+    userId: string,
+    dto: CreateTicketDto,
+    role: Role = Role.CUSTOMER,
+  ) {
+    let ticketCustomerId = userId;
+
+    // 1. Verify conversation existence & ownership (prevents IDOR & transcript leaks)
     if (dto.conversationId) {
+      const conversation = await this.prisma.conversation.findUnique({
+        where: { id: dto.conversationId },
+        select: { id: true, customerId: true },
+      });
+
+      if (!conversation) {
+        throw new NotFoundException(
+          `Conversation with ID ${dto.conversationId} not found`,
+        );
+      }
+
+      if (role === Role.CUSTOMER && conversation.customerId !== userId) {
+        throw new ForbiddenException(
+          'Access denied: You do not have permission to create a ticket for this conversation',
+        );
+      }
+
+      ticketCustomerId = conversation.customerId;
+
+      // 2. Fast-path idempotency check before invoking LLM synopsis
       const activeTicket = await this.prisma.ticket.findFirst({
         where: {
           conversationId: dto.conversationId,
-          status: {
-            in: [
-              TicketStatus.OPEN,
-              TicketStatus.IN_PROGRESS,
-              TicketStatus.WAITING_FOR_CUSTOMER,
-            ],
-          },
+          status: { in: ACTIVE_TICKET_STATUSES },
         },
       });
 
@@ -50,7 +76,7 @@ export class TicketsService {
       }
     }
 
-    // 2. Automated AI Conversation Synopsis Generation
+    // 3. Automated AI Conversation Synopsis Generation (outside DB transaction)
     let synopsisSummary = dto.conversationSummary || null;
     if (!synopsisSummary && dto.conversationId) {
       try {
@@ -81,35 +107,67 @@ export class TicketsService {
       }
     }
 
-    // 3. Persist new ticket
-    const ticket = await this.prisma.ticket.create({
-      data: {
-        customerId,
-        conversationId: dto.conversationId,
-        subject: dto.subject.trim(),
-        description: dto.description.trim(),
-        category: dto.category || 'General',
-        priority: dto.priority || TicketPriority.MEDIUM,
-        status: TicketStatus.OPEN,
-        conversationSummary: synopsisSummary,
-      },
-      include: {
-        customer: { select: { id: true, name: true, email: true } },
-        assignedAgent: { select: { id: true, name: true, email: true } },
-      },
-    });
+    // 4. Persist ticket & update conversation atomically, handling concurrent P2002 races
+    try {
+      const ticket = await this.prisma.$transaction(async (tx) => {
+        if (dto.conversationId) {
+          const existingInTx = await tx.ticket.findFirst({
+            where: {
+              conversationId: dto.conversationId,
+              status: { in: ACTIVE_TICKET_STATUSES },
+            },
+          });
+          if (existingInTx) {
+            return existingInTx;
+          }
+        }
 
-    this.logger.log(`Created support ticket ${ticket.id} by customer ${customerId}`);
+        const created = await tx.ticket.create({
+          data: {
+            customerId: ticketCustomerId,
+            conversationId: dto.conversationId,
+            subject: dto.subject.trim(),
+            description: dto.description.trim(),
+            category: dto.category || 'General',
+            priority: dto.priority || TicketPriority.MEDIUM,
+            status: TicketStatus.OPEN,
+            conversationSummary: synopsisSummary,
+          },
+          include: {
+            customer: { select: { id: true, name: true, email: true } },
+            assignedAgent: { select: { id: true, name: true, email: true } },
+          },
+        });
 
-    // 3. Update conversation status to WAITING_AGENT if linked
-    if (dto.conversationId) {
-      await this.prisma.conversation.update({
-        where: { id: dto.conversationId },
-        data: { status: ConversationStatus.WAITING_AGENT },
+        if (dto.conversationId) {
+          await tx.conversation.update({
+            where: { id: dto.conversationId },
+            data: { status: ConversationStatus.WAITING_AGENT },
+          });
+        }
+
+        return created;
       });
-    }
 
-    return ticket;
+      this.logger.log(`Created support ticket ${ticket.id} for customer ${ticketCustomerId}`);
+      return ticket;
+    } catch (err: any) {
+      if (dto.conversationId && err?.code === 'P2002') {
+        const winningTicket = await this.prisma.ticket.findFirst({
+          where: {
+            conversationId: dto.conversationId,
+            status: { in: ACTIVE_TICKET_STATUSES },
+          },
+        });
+        if (winningTicket) {
+          this.logger.log(
+            `Concurrent race resolved: returning active ticket ${winningTicket.id} for conversation ${dto.conversationId}`,
+          );
+          return winningTicket;
+        }
+      }
+      throw err;
+    }
   }
 
   async findAll(

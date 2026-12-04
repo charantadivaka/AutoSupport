@@ -44,7 +44,7 @@ export class TicketsController {
     @CurrentUser() user: UserPayloadDto,
     @Body() dto: CreateTicketDto,
   ) {
-    return this.ticketsService.createTicket(user.id, dto);
+    return this.ticketsService.createTicket(user.id, dto, user.role);
   }
 
   @Get()
