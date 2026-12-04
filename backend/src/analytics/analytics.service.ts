@@ -15,7 +15,7 @@ export interface AnalyticsOverview {
     avgResolutionTimeMinutes: number;
   };
   csat: {
-    averageRating: number;
+    averageRating: number | null;
     totalRatings: number;
     distribution: {
       star1: number;
@@ -45,6 +45,18 @@ export interface AnalyticsOverview {
   }[];
 }
 
+const INTENT_LABELS: Record<string, string> = {
+  refund_return: 'Refund & Returns',
+  shipping_order: 'Shipping & Delivery',
+  product_info: 'Product Specifications',
+  account_issue: 'Account Access & Security',
+  technical_support: 'Hardware & Tech Diagnostics',
+  billing_payment: 'Billing & Charges',
+  general_faq: 'General Policy FAQ',
+  human_support_request: 'Human Escalation Requests',
+  unknown: 'Unclassified / Other',
+};
+
 @Injectable()
 export class AnalyticsService {
   private readonly logger = new Logger(AnalyticsService.name);
@@ -54,54 +66,93 @@ export class AnalyticsService {
   async getOverview(): Promise<AnalyticsOverview> {
     this.logger.log('Aggregating real-time customer support & Gen-AI analytics...');
 
-    // 1. Parallel aggregations for speed
+    // 1. Bounded DB-level aggregations (no full-table scans into Node memory)
     const [
       totalConversations,
       totalMessages,
-      allTickets,
-      feedbackList,
-      messagesWithClassification,
+      ticketStatusGroups,
+      ticketAggRows,
+      feedbackGroups,
+      intentRows,
+      recentTickets,
     ] = await Promise.all([
       this.prisma.conversation.count(),
       this.prisma.message.count(),
+      this.prisma.ticket.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
+      this.prisma.$queryRaw<
+        Array<{
+          escalatedConversations: number;
+          avgResolutionMinutes: number | null;
+        }>
+      >`
+        SELECT
+          COUNT(DISTINCT "conversationId")::int AS "escalatedConversations",
+          AVG(
+            CASE
+              WHEN "status" = 'RESOLVED' AND "resolvedAt" IS NOT NULL
+              THEN GREATEST(1, ROUND(EXTRACT(EPOCH FROM ("resolvedAt" - "createdAt")) / 60.0))
+              ELSE NULL
+            END
+          )::float AS "avgResolutionMinutes"
+        FROM "tickets";
+      `,
+      this.prisma.feedback.groupBy({
+        by: ['rating'],
+        where: { rating: { gte: 1, lte: 5 } },
+        _count: { _all: true },
+      }),
+      this.prisma.$queryRaw<Array<{ intent: string; count: number }>>`
+        SELECT
+          COALESCE(
+            "metadata"->'classification'->>'intent',
+            "metadata"->>'intent'
+          ) AS "intent",
+          COUNT(*)::int AS "count"
+        FROM "messages"
+        WHERE ("sender" = 'AI' AND "metadata"->'classification'->>'intent' IS NOT NULL)
+           OR ("sender" = 'SYSTEM' AND ("metadata"->>'escalated')::boolean IS TRUE AND "metadata"->>'intent' IS NOT NULL)
+        GROUP BY 1;
+      `,
       this.prisma.ticket.findMany({
-        include: {
+        take: 10,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          subject: true,
+          priority: true,
+          status: true,
+          createdAt: true,
+          resolvedAt: true,
+          conversationSummary: true,
           customer: { select: { name: true, email: true } },
         },
-        orderBy: { createdAt: 'desc' },
-      }),
-      // Bug #23 fix: Filter feedback to valid 1-5 rating range so invalid/corrupt entries don't skew metrics
-      this.prisma.feedback.findMany({
-        where: { rating: { gte: 1, lte: 5 } },
-        select: { rating: true },
-      }),
-      this.prisma.message.findMany({
-        where: {
-          sender: 'AI',
-        },
-        select: { metadata: true },
-        take: 200,
       }),
     ]);
 
     // 2. Ticket Status breakdown
-    const totalTickets = allTickets.length;
-    const openTickets = allTickets.filter((t) => t.status === TicketStatus.OPEN).length;
-    const inProgressTickets = allTickets.filter(
-      (t) =>
-        t.status === TicketStatus.IN_PROGRESS ||
-        t.status === TicketStatus.WAITING_FOR_CUSTOMER,
-    ).length;
-    const resolvedTickets = allTickets.filter(
-      (t) => t.status === TicketStatus.RESOLVED,
-    ).length;
+    const statusCounts: Record<string, number> = {};
+    let totalTickets = 0;
+    for (const group of ticketStatusGroups) {
+      const count = group._count._all;
+      statusCounts[group.status] = count;
+      totalTickets += count;
+    }
 
-    // 3. Containment Rate calculation
-    // Unique conversations that had human tickets escalated
-    const escalatedConvIds = new Set(
-      allTickets.map((t) => t.conversationId).filter(Boolean),
-    );
-    const escalatedConversationsCount = escalatedConvIds.size;
+    const openTickets = statusCounts[TicketStatus.OPEN] || 0;
+    const inProgressTickets =
+      (statusCounts[TicketStatus.IN_PROGRESS] || 0) +
+      (statusCounts[TicketStatus.WAITING_FOR_CUSTOMER] || 0);
+    const resolvedTickets = statusCounts[TicketStatus.RESOLVED] || 0;
+
+    // 3. Containment Rate & Resolution SLA
+    const agg = ticketAggRows[0] || {
+      escalatedConversations: 0,
+      avgResolutionMinutes: null,
+    };
+    const escalatedConversationsCount = Number(agg.escalatedConversations || 0);
 
     let containmentRatePercentage = 100;
     let escalationRatePercentage = 0;
@@ -110,38 +161,34 @@ export class AnalyticsService {
         100,
         Math.round((escalatedConversationsCount / totalConversations) * 1000) / 10,
       );
-      containmentRatePercentage = Math.round((100 - escalationRatePercentage) * 10) / 10;
+      containmentRatePercentage =
+        Math.round((100 - escalationRatePercentage) * 10) / 10;
     }
 
-    // 4. Resolution Time SLA (in minutes)
-    const resolvedWithDates = allTickets.filter((t) => t.status === TicketStatus.RESOLVED && t.resolvedAt);
-    let avgResolutionTimeMinutes = 0;
-    if (resolvedWithDates.length > 0) {
-      const totalMinutes = resolvedWithDates.reduce((acc, t) => {
-        const diffMs = new Date(t.resolvedAt!).getTime() - new Date(t.createdAt).getTime();
-        return acc + Math.max(1, Math.round(diffMs / (1000 * 60)));
-      }, 0);
-      avgResolutionTimeMinutes = Math.round((totalMinutes / resolvedWithDates.length) * 10) / 10;
-    }
+    const avgResolutionTimeMinutes =
+      agg.avgResolutionMinutes !== null && agg.avgResolutionMinutes !== undefined
+        ? Math.round(Number(agg.avgResolutionMinutes) * 10) / 10
+        : 0;
 
-    // 5. CSAT Feedback Metrics
+    // 4. CSAT Feedback Metrics
     const distribution = { star1: 0, star2: 0, star3: 0, star4: 0, star5: 0 };
     let sumRatings = 0;
-    for (const f of feedbackList) {
-      sumRatings += f.rating;
-      if (f.rating === 1) distribution.star1++;
-      else if (f.rating === 2) distribution.star2++;
-      else if (f.rating === 3) distribution.star3++;
-      else if (f.rating === 4) distribution.star4++;
-      else if (f.rating >= 5) distribution.star5++;
+    let totalRatings = 0;
+    for (const group of feedbackGroups) {
+      const count = group._count._all;
+      totalRatings += count;
+      sumRatings += group.rating * count;
+      if (group.rating === 1) distribution.star1 += count;
+      else if (group.rating === 2) distribution.star2 += count;
+      else if (group.rating === 3) distribution.star3 += count;
+      else if (group.rating === 4) distribution.star4 += count;
+      else if (group.rating >= 5) distribution.star5 += count;
     }
 
-    const totalRatings = feedbackList.length;
-    // Bug #21 fix: Return null when no feedback exists instead of fabricating 4.8 stars
     const averageRating =
       totalRatings > 0 ? Math.round((sumRatings / totalRatings) * 10) / 10 : null;
 
-    // 6. Intent Distribution
+    // 5. Intent Distribution across all 9 categories
     const intentCounts: Record<string, number> = {
       refund_return: 0,
       shipping_order: 0,
@@ -150,47 +197,38 @@ export class AnalyticsService {
       technical_support: 0,
       billing_payment: 0,
       general_faq: 0,
+      human_support_request: 0,
+      unknown: 0,
     };
 
     let countedIntents = 0;
-    for (const msg of messagesWithClassification) {
-      const meta = msg.metadata as any;
-      const intent = meta?.classification?.intent;
-      if (intent && intentCounts[intent] !== undefined) {
-        intentCounts[intent]++;
-        countedIntents++;
+    for (const row of intentRows) {
+      const count = Number(row.count || 0);
+      if (row.intent && intentCounts[row.intent] !== undefined) {
+        intentCounts[row.intent] += count;
+        countedIntents += count;
       }
     }
-
-    // Bug #22 fix: Do NOT inject fake data when database is empty.
-    // Return real zeros so the frontend can show a "No data yet" empty state.
-
-    const intentLabels: Record<string, string> = {
-      refund_return: 'Refund & Returns',
-      shipping_order: 'Shipping & Delivery',
-      product_info: 'Product Specifications',
-      account_issue: 'Account Access & Security',
-      technical_support: 'Hardware & Tech Diagnostics',
-      billing_payment: 'Billing & Charges',
-      general_faq: 'General Policy FAQ',
-    };
 
     const intentBreakdown = Object.entries(intentCounts)
       .map(([intent, count]) => ({
         intent,
-        label: intentLabels[intent] || intent,
+        label: INTENT_LABELS[intent] || intent,
         count,
         percentage: countedIntents > 0 ? Math.round((count / countedIntents) * 100) : 0,
       }))
       .sort((a, b) => b.count - a.count);
 
-    // 7. Recent Escalations (Top 10)
-    const recentEscalations = allTickets.slice(0, 10).map((t) => {
+    // 6. Recent Escalations (Top 10)
+    const recentEscalations = recentTickets.map((t) => {
       let durationMinutes: number | null = null;
       if (t.resolvedAt) {
         durationMinutes = Math.max(
           1,
-          Math.round((new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime()) / (1000 * 60)),
+          Math.round(
+            (new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime()) /
+              (1000 * 60),
+          ),
         );
       }
 
