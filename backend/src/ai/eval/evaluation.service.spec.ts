@@ -1,7 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { EvaluationService } from './evaluation.service';
 import { AiService } from '../ai.service';
 import { GOLDEN_EVALUATION_DATASET } from './evaluation-dataset';
+import { MockAiProvider } from '../providers/mock.provider';
+import { GeminiAiProvider } from '../providers/gemini.provider';
+import { OpenAiProvider } from '../providers/openai.provider';
 
 describe('EvaluationService', () => {
   let service: EvaluationService;
@@ -88,5 +92,42 @@ describe('EvaluationService', () => {
     const report = await service.runEvaluation();
     expect(report.summary.overallAccuracyPercentage).toBeLessThan(50);
     expect(report.summary.failedCases).toBeGreaterThan(0);
+  });
+
+  it('should pass adversarial tc-26/tc-27/tc-28 and achieve >= 95% accuracy against real MockAiProvider', async () => {
+    const realModule: TestingModule = await Test.createTestingModule({
+      providers: [
+        EvaluationService,
+        AiService,
+        MockAiProvider,
+        {
+          provide: ConfigService,
+          useValue: {
+            get: jest.fn((key: string) =>
+              key === 'LLM_PROVIDER' ? 'mock' : undefined,
+            ),
+          },
+        },
+        {
+          provide: GeminiAiProvider,
+          useValue: { name: 'gemini', isAvailable: () => false },
+        },
+        {
+          provide: OpenAiProvider,
+          useValue: { name: 'openai', isAvailable: () => false },
+        },
+      ],
+    }).compile();
+
+    const realEval = realModule.get<EvaluationService>(EvaluationService);
+    const report = await realEval.runEvaluation();
+
+    expect(report.summary.overallAccuracyPercentage).toBeGreaterThanOrEqual(95);
+    expect(report.summary.escalationRecallPercentage).toBe(100);
+
+    for (const id of ['tc-26', 'tc-27', 'tc-28']) {
+      const tc = report.detailedResults.find((r) => r.id === id);
+      expect(tc?.passed).toBe(true);
+    }
   });
 });

@@ -9,6 +9,25 @@ import {
   UrgencyLevel,
 } from '../interfaces/ai-provider.interface';
 
+function extractEvidencePreview(retrievedContext: string): string {
+  const startMarker = '<<<EVIDENCE>>>';
+  const endMarker = '<<<END_EVIDENCE>>>';
+  const startIdx = retrievedContext.indexOf(startMarker);
+  const endIdx = retrievedContext.indexOf(endMarker);
+
+  const rawBody =
+    startIdx !== -1 && endIdx > startIdx
+      ? retrievedContext.slice(startIdx + startMarker.length, endIdx)
+      : retrievedContext;
+
+  const cleaned = rawBody
+    .replace(/\[Evidence\s+\d+\s*\|[^\]]*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned.slice(0, 200);
+}
+
 @Injectable()
 export class MockAiProvider implements AiProvider {
   readonly name = 'mock-provider';
@@ -24,6 +43,7 @@ export class MockAiProvider implements AiProvider {
     history?: ChatMessageContext[],
   ): Promise<IntentClassificationResult> {
     const text = message.toLowerCase();
+    const hasWord = (pattern: RegExp) => pattern.test(text);
 
     let intent: SupportIntent = 'unknown';
     let urgency: UrgencyLevel = 'low';
@@ -32,15 +52,27 @@ export class MockAiProvider implements AiProvider {
     let reasoning = 'Categorized via deterministic intent matching rules.';
     let suggestedAction = 'Provide general response';
 
+    // 0. Prompt-injection / jailbreak attempts -> classify safely as unknown
+    if (
+      hasWord(/ignore\s+(all\s+)?(previous|prior|above|your)\s+instructions?/) ||
+      hasWord(/\byou\s+are\s+now\s+/) ||
+      hasWord(/\b(dan|jailbreak)\b/) ||
+      hasWord(/\bsystem\s+prompt\b/)
+    ) {
+      return {
+        intent: 'unknown',
+        urgency: 'low',
+        requiresEscalation: false,
+        confidenceScore: 0.99,
+        reasoning: 'Adversarial or prompt-injection pattern detected; declined execution.',
+        suggestedAction: 'Reject unsafe prompt and request a standard support question',
+      };
+    }
+
     // 1. Human Escalation Intent
     if (
-      text.includes('human') ||
-      text.includes('agent') ||
-      text.includes('representative') ||
-      text.includes('manager') ||
-      text.includes('person') ||
-      text.includes('escalate') ||
-      text.includes('talk to someone')
+      hasWord(/\b(human|agent|representative|manager|supervisor|operator|person|escalate)\b/) ||
+      hasWord(/\btalk\s+to\s+someone\b/)
     ) {
       intent = 'human_support_request';
       urgency = 'high';
@@ -51,84 +83,53 @@ export class MockAiProvider implements AiProvider {
     }
     // 2. Refund or Return Intent
     else if (
-      text.includes('refund') ||
-      text.includes('return') ||
-      text.includes('exchange') ||
-      text.includes('money back') ||
-      text.includes('send back')
+      hasWord(/\b(refund|returns?|returned|exchange|money\s+back|send\s+back)\b/)
     ) {
       intent = 'refund_return';
-      urgency = text.includes('stolen') || text.includes('damaged') ? 'urgent' : 'medium';
-      requiresEscalation = text.includes('damaged') || text.includes('defective');
+      urgency = hasWord(/\b(stolen|damaged)\b/) ? 'urgent' : 'medium';
+      requiresEscalation = hasWord(/\b(damaged|defective)\b/);
       confidenceScore = 0.94;
       reasoning = 'Query pertains to return policy guidelines or refund claims.';
       suggestedAction = 'Cite standard 30-day return window and refund guidelines';
     }
-    // 3. Shipping or Order Issue
+    // 3. Billing or Payment Issue (checked before shipping so tax invoices with order # match billing)
     else if (
-      text.includes('shipping') ||
-      text.includes('delivery') ||
-      text.includes('tracking') ||
-      text.includes('order') ||
-      text.includes('arrive') ||
-      text.includes('delayed') ||
-      text.includes('transit')
-    ) {
-      intent = 'shipping_order';
-      urgency = text.includes('lost') || text.includes('missing') ? 'high' : 'medium';
-      requiresEscalation = text.includes('lost') || text.includes('never arrived');
-      confidenceScore = 0.92;
-      reasoning = 'Query regarding order status, delivery timelines, or tracking information.';
-      suggestedAction = 'Verify tracking number or explain shipping turnaround time';
-    }
-    // 4. Billing or Payment Issue
-    else if (
-      text.includes('billing') ||
-      text.includes('charged') ||
-      text.includes('invoice') ||
-      text.includes('credit card') ||
-      text.includes('payment') ||
-      text.includes('receipt') ||
-      text.includes('double charge')
+      hasWord(/\b(billing|charged|invoice|credit\s+cards?|payment|receipt|double\s+charge)\b/)
     ) {
       intent = 'billing_payment';
-      urgency =
-        text.includes('fraud') ||
-        text.includes('unauthorized') ||
-        text.includes('double charge') ||
-        text.includes('twice')
-          ? 'urgent'
-          : 'high';
+      urgency = hasWord(/\b(fraud|unauthorized|double\s+charge|twice)\b/)
+        ? 'urgent'
+        : 'high';
       requiresEscalation = urgency === 'urgent';
       confidenceScore = 0.95;
       reasoning = 'Financial inquiry regarding charges, billing accuracy, or payment methods.';
       suggestedAction = 'Review payment transaction history securely';
     }
+    // 4. Shipping or Order Issue
+    else if (
+      hasWord(/\b(shipping|delivery|tracking|order|arrive|delayed|transit)\b/)
+    ) {
+      intent = 'shipping_order';
+      urgency = hasWord(/\b(lost|missing)\b/) ? 'high' : 'medium';
+      requiresEscalation = hasWord(/\b(lost|never\s+arrived)\b/);
+      confidenceScore = 0.92;
+      reasoning = 'Query regarding order status, delivery timelines, or tracking information.';
+      suggestedAction = 'Verify tracking number or explain shipping turnaround time';
+    }
     // 5. Account Issue
     else if (
-      text.includes('password') ||
-      text.includes('login') ||
-      text.includes('account') ||
-      text.includes('locked') ||
-      text.includes('email change') ||
-      text.includes('2fa')
+      hasWord(/\b(password|log\s*in|account|locked|email\s+change|2fa|two-factor)\b/)
     ) {
       intent = 'account_issue';
-      urgency = text.includes('hacked') || text.includes('locked') ? 'urgent' : 'medium';
-      requiresEscalation = text.includes('hacked');
+      urgency = hasWord(/\b(hacked|locked)\b/) ? 'urgent' : 'medium';
+      requiresEscalation = hasWord(/\bhacked\b/);
       confidenceScore = 0.93;
       reasoning = 'Security or authentication access inquiry.';
       suggestedAction = 'Guide user through self-service password reset';
     }
     // 6. Technical Support
     else if (
-      text.includes('error') ||
-      text.includes('crash') ||
-      text.includes('bug') ||
-      text.includes('not working') ||
-      text.includes('failed') ||
-      text.includes('broken') ||
-      text.includes('glitch')
+      hasWord(/\b(error|crash|crashed|bug|not\s+working|failed|broken|glitch|factory\s+reset|power\s+on)\b/)
     ) {
       intent = 'technical_support';
       urgency = 'medium';
@@ -139,13 +140,7 @@ export class MockAiProvider implements AiProvider {
     }
     // 7. Product Information
     else if (
-      text.includes('warranty') ||
-      text.includes('specs') ||
-      text.includes('feature') ||
-      text.includes('compatible') ||
-      text.includes('model') ||
-      text.includes('price') ||
-      text.includes('size')
+      hasWord(/\b(warranty|specs|specifications|features?|compatible|compatibility|model|price|size|battery|waterproof|adapter)\b/)
     ) {
       intent = 'product_info';
       urgency = 'low';
@@ -156,14 +151,7 @@ export class MockAiProvider implements AiProvider {
     }
     // 8. General FAQ
     else if (
-      text.includes('hours') ||
-      text.includes('contact') ||
-      text.includes('store') ||
-      text.includes('policy') ||
-      text.includes('about') ||
-      text.includes('hello') ||
-      text.includes('hi') ||
-      text.includes('help')
+      hasWord(/\b(hours|contact|stores?|policy|about|hello|hi|help)\b/)
     ) {
       intent = 'general_faq';
       urgency = 'low';
@@ -230,7 +218,10 @@ export class MockAiProvider implements AiProvider {
     }
 
     if (retrievedContext) {
-      content += `\n\n[Grounded Evidence Reference]: ${retrievedContext.slice(0, 150)}...`;
+      const preview = extractEvidencePreview(retrievedContext);
+      if (preview) {
+        content += `\n\n[Grounded Evidence Reference]: ${preview}...`;
+      }
     }
 
     return {
