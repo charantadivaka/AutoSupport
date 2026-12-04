@@ -17,6 +17,7 @@ import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { IdempotencyInterceptor } from './common/idempotency/idempotency.interceptor';
+import { CsrfOriginGuard } from './common/security/csrf-origin.guard';
 import { validateEnvironment } from './common/config/env.validation';
 
 @Module({
@@ -72,6 +73,10 @@ import { validateEnvironment } from './common/config/env.validation';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: CsrfOriginGuard,
     },
     {
       provide: APP_INTERCEPTOR,
