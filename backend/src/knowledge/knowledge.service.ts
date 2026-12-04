@@ -9,9 +9,8 @@ import * as path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { ProcessingStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { TextExtractorService } from './services/text-extractor.service';
-import { TextChunkerService } from './services/text-chunker.service';
 import { EmbeddingService } from './services/embedding.service';
+import { KnowledgeProcessor } from './knowledge.processor';
 import { assertSafeUpload } from './services/file-upload.validator';
 
 export interface RetrievedChunk {
@@ -32,9 +31,8 @@ export class KnowledgeService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly textExtractor: TextExtractorService,
-    private readonly textChunker: TextChunkerService,
     private readonly embeddingService: EmbeddingService,
+    private readonly knowledgeProcessor: KnowledgeProcessor,
   ) {
     if (!fs.existsSync(this.uploadDir)) {
       fs.mkdirSync(this.uploadDir, { recursive: true });
@@ -52,8 +50,8 @@ export class KnowledgeService {
     const safeFilename = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
     const storagePath = path.join(this.uploadDir, `${fileId}_${safeFilename}`);
 
-    // Persist file buffer to local disk storage
-    fs.writeFileSync(storagePath, file.buffer);
+    // Persist file buffer to local disk storage for worker processing
+    await fs.promises.writeFile(storagePath, file.buffer);
 
     // 1. Create KnowledgeDocument record in PENDING status
     const document = await this.prisma.knowledgeDocument.create({
@@ -62,91 +60,37 @@ export class KnowledgeService {
         title: title ? title.trim() : file.originalname,
         originalFilename: file.originalname,
         filePath: storagePath,
-        processingStatus: ProcessingStatus.PROCESSING,
+        processingStatus: ProcessingStatus.PENDING,
         createdBy: adminId,
+      },
+      include: {
+        _count: { select: { chunks: true } },
       },
     });
 
-    this.logger.log(`Document created ${document.id}. Processing text and vector embeddings...`);
-
     try {
-      // 2. Extract text and page numbers
-      const extracted = await this.textExtractor.extractText(
-        file.buffer,
-        file.originalname,
-        file.mimetype,
-      );
-
-      // 3. Chunk text into semantic windows
-      const chunks = this.textChunker.chunkDocument(extracted);
-
-      if (chunks.length === 0) {
-        throw new Error('No text content could be extracted from the document');
-      }
-
-      // 4. Generate embeddings in batch before opening DB transaction
-      const embeddings = await this.embeddingService.generateBatchEmbeddings(
-        chunks.map((c) => c.content),
-      );
-
-      if (embeddings.length !== chunks.length) {
-        throw new Error(
-          `Embedding count mismatch: expected ${chunks.length}, received ${embeddings.length}`,
-        );
-      }
-
-      // 5. Persist all chunks with pgvector embeddings and mark COMPLETED atomically
-      const updatedDoc = await this.prisma.$transaction(async (tx) => {
-        for (let i = 0; i < chunks.length; i++) {
-          const chunk = chunks[i];
-          const embedding = embeddings[i];
-          if (!Array.isArray(embedding) || embedding.length !== this.embeddingService.dimension) {
-            throw new Error(
-              `Invalid embedding dimension for chunk ${chunk.chunkIndex}: expected ${this.embeddingService.dimension}, got ${embedding?.length ?? 0}`,
-            );
-          }
-
-          const chunkId = uuidv4();
-          const vectorStr = `[${embedding.join(',')}]`;
-
-          await tx.$executeRaw`
-            INSERT INTO "document_chunks" (
-              "id", "documentId", "chunkIndex", "content", "pageNumber", "embedding", "metadata", "createdAt"
-            ) VALUES (
-              ${chunkId}::uuid,
-              ${document.id}::uuid,
-              ${chunk.chunkIndex},
-              ${chunk.content},
-              ${chunk.pageNumber},
-              ${vectorStr}::vector,
-              ${JSON.stringify(chunk.metadata)}::jsonb,
-              NOW()
-            );
-          `;
-        }
-
-        return tx.knowledgeDocument.update({
-          where: { id: document.id },
-          data: { processingStatus: ProcessingStatus.COMPLETED },
-          include: {
-            _count: { select: { chunks: true } },
-          },
-        });
+      const dispatchMode = await this.knowledgeProcessor.enqueueDocument({
+        documentId: document.id,
+        filePath: storagePath,
+        originalFilename: file.originalname,
+        mimetype: file.mimetype,
       });
 
       this.logger.log(
-        `Successfully ingested document ${document.id}: ${chunks.length} chunks indexed with vectors`,
+        `Document ${document.id} accepted (${ProcessingStatus.PENDING}) via ${dispatchMode}`,
       );
-
-      return updatedDoc;
-    } catch (err: any) {
-      this.logger.error(`Document processing failed for ${document.id}: ${err.message}`);
+      return document;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Failed to enqueue document ${document.id}: ${message}`);
 
       if (fs.existsSync(storagePath)) {
         try {
           fs.unlinkSync(storagePath);
-        } catch (unlinkErr: any) {
-          this.logger.warn(`Failed to clean up file ${storagePath}: ${unlinkErr.message}`);
+        } catch (unlinkErr) {
+          const unlinkMessage =
+            unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr);
+          this.logger.warn(`Failed to clean up file ${storagePath}: ${unlinkMessage}`);
         }
       }
 
@@ -154,11 +98,11 @@ export class KnowledgeService {
         where: { id: document.id },
         data: {
           processingStatus: ProcessingStatus.FAILED,
-          processingError: err.message,
+          processingError: message,
         },
       });
 
-      throw new BadRequestException(`Document ingestion failed: ${err.message}`);
+      throw new BadRequestException(`Failed to queue document ingestion: ${message}`);
     }
   }
 

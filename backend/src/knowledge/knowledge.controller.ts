@@ -9,6 +9,8 @@ import {
   UploadedFile,
   UseGuards,
   ParseUUIDPipe,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -41,9 +43,11 @@ export class KnowledgeController {
   constructor(private readonly knowledgeService: KnowledgeService) {}
 
   @Post('documents')
+  @HttpCode(HttpStatus.ACCEPTED)
   @Roles(Role.ADMIN)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @ApiOperation({ summary: 'Upload and ingest PDF or plain-text document into pgvector (Admin only)' })
+  @ApiOperation({ summary: 'Upload and enqueue PDF or plain-text document for async pgvector ingestion (Admin only)' })
+  @ApiResponse({ status: 202, description: 'Document accepted and queued for background processing' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {

@@ -74,6 +74,10 @@ export default function AdminKnowledgePage() {
     }
   };
 
+  const hasPendingDocuments = documents.some(
+    (doc) => doc.processingStatus === "PENDING" || doc.processingStatus === "PROCESSING",
+  );
+
   useEffect(() => {
     if (!isAuthenticated || user?.role !== "ADMIN") {
       return;
@@ -101,6 +105,31 @@ export default function AdminKnowledgePage() {
     };
   }, [isAuthenticated, user?.role]);
 
+  useEffect(() => {
+    if (!isAuthenticated || user?.role !== "ADMIN" || !hasPendingDocuments) {
+      return;
+    }
+
+    let cancelled = false;
+    const interval = setInterval(() => {
+      knowledgeApi
+        .getAll()
+        .then((data) => {
+          if (!cancelled) {
+            setDocuments(data);
+          }
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to poll document ingestion status", err);
+        });
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isAuthenticated, user?.role, hasPendingDocuments]);
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
@@ -127,9 +156,12 @@ export default function AdminKnowledgePage() {
       const newDoc = await knowledgeApi.upload(selectedFile, docTitle.trim());
       setUploadFeedback({
         type: "success",
-        message: `Successfully ingested "${newDoc.title}". Extracted and indexed ${
-          newDoc._count?.chunks || 0
-        } vector chunks into pgvector!`,
+        message:
+          newDoc.processingStatus === "COMPLETED"
+            ? `Successfully ingested "${newDoc.title}". Extracted and indexed ${
+                newDoc._count?.chunks || 0
+              } vector chunks into pgvector!`
+            : `Accepted "${newDoc.title}" (${newDoc.processingStatus}). Background worker is extracting text and generating vector embeddings...`,
       });
       setSelectedFile(null);
       setDocTitle("");
@@ -177,9 +209,12 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
       );
       setUploadFeedback({
         type: "success",
-        message: `Sample policy ingested! Created ${
-          newDoc._count?.chunks || 0
-        } vector chunks with 1536-dimensional embeddings.`,
+        message:
+          newDoc.processingStatus === "COMPLETED"
+            ? `Sample policy ingested! Created ${
+                newDoc._count?.chunks || 0
+              } vector chunks with 1536-dimensional embeddings.`
+            : `Sample policy queued (${newDoc.processingStatus}). Background worker is generating 1536-D vector embeddings...`,
       });
       await fetchDocuments();
     } catch (err: unknown) {
@@ -323,7 +358,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                 Knowledge Base & Vector Store
               </span>
               <span className="text-[10px] text-emerald-400 font-mono ml-2">
-                Phase 5 RAG Engine
+                pgvector RAG Engine
               </span>
             </div>
           </div>
@@ -562,17 +597,31 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                           </span>
                         </td>
                         <td className="py-3">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                              doc.processingStatus === "COMPLETED"
-                                ? "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
-                                : doc.processingStatus === "PROCESSING" || doc.processingStatus === "PENDING"
-                                ? "bg-amber-500/10 text-amber-300 border border-amber-500/20"
-                                : "bg-red-500/10 text-red-300 border border-red-500/20"
-                            }`}
-                          >
-                            {doc.processingStatus}
-                          </span>
+                          <div className="space-y-1">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium ${
+                                doc.processingStatus === "COMPLETED"
+                                  ? "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+                                  : doc.processingStatus === "PROCESSING" || doc.processingStatus === "PENDING"
+                                  ? "bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                                  : "bg-red-500/10 text-red-300 border border-red-500/20"
+                              }`}
+                            >
+                              {(doc.processingStatus === "PENDING" ||
+                                doc.processingStatus === "PROCESSING") && (
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                              )}
+                              <span>{doc.processingStatus}</span>
+                            </span>
+                            {doc.processingStatus === "FAILED" && doc.processingError && (
+                              <p
+                                className="text-[10px] text-red-400 max-w-xs line-clamp-2"
+                                title={doc.processingError}
+                              >
+                                {doc.processingError}
+                              </p>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 text-right space-x-1.5">
                           <button
