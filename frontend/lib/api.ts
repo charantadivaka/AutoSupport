@@ -94,7 +94,7 @@ export async function apiFetch<T>(
 }
 
 export const authApi = {
-  register: (payload: { name: string; email: string; password: string; role?: string }) =>
+  register: (payload: { name: string; email: string; password: string }) =>
     apiFetch<AuthResponse>("/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),

@@ -8,7 +8,7 @@ interface AuthContextType {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string, role?: "CUSTOMER" | "AGENT" | "ADMIN") => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -57,11 +57,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     name: string,
     email: string,
     password: string,
-    role: "CUSTOMER" | "AGENT" | "ADMIN" = "CUSTOMER",
   ) => {
     setIsLoading(true);
     try {
-      const result = await authApi.register({ name, email, password, role });
+      const result = await authApi.register({ name, email, password });
       if (typeof window !== "undefined") {
         localStorage.setItem("accessToken", result.accessToken);
       }

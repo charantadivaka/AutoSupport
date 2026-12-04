@@ -6,14 +6,13 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
-import { Bot, Lock, Mail, User, Shield, ArrowRight, AlertCircle } from "lucide-react";
+import { Bot, Lock, Mail, User, ArrowRight, AlertCircle } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
 
 const registerSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters"),
   email: z.string().email("Please enter a valid email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
-  role: z.enum(["CUSTOMER", "AGENT", "ADMIN"]),
 });
 
 type RegisterFormData = z.infer<typeof registerSchema>;
@@ -27,22 +26,16 @@ export default function RegisterPage() {
   const {
     register,
     handleSubmit,
-    watch,
     formState: { errors },
   } = useForm<RegisterFormData>({
     resolver: zodResolver(registerSchema),
-    defaultValues: {
-      role: "CUSTOMER",
-    },
   });
-
-  const selectedRole = watch("role");
 
   const onSubmit = async (data: RegisterFormData) => {
     setServerError(null);
     setIsSubmitting(true);
     try {
-      await registerAuth(data.name, data.email, data.password, data.role);
+      await registerAuth(data.name, data.email, data.password);
       router.push("/");
     } catch (err: any) {
       setServerError(err.message || "Registration failed");
@@ -62,7 +55,7 @@ export default function RegisterPage() {
         </Link>
         <h2 className="text-2xl font-bold tracking-tight text-white">Create an account</h2>
         <p className="mt-1 text-xs text-slate-400">
-          Select your platform persona to test role-based access control
+          Create your customer support account to chat with AI and track tickets
         </p>
       </div>
 
@@ -128,26 +121,6 @@ export default function RegisterPage() {
               {errors.password && (
                 <p className="text-[11px] text-rose-400 mt-1">{errors.password.message}</p>
               )}
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Platform Role (RBAC)
-              </label>
-              <div className="relative">
-                <Shield className="w-4 h-4 text-slate-500 absolute left-3 top-3" />
-                <select
-                  {...register("role")}
-                  className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-100 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all"
-                >
-                  <option value="CUSTOMER">Customer (AI Support Chat)</option>
-                  <option value="AGENT">Support Agent (Ticket Queue & Escalation)</option>
-                  <option value="ADMIN">Administrator (Knowledge Base & Docs)</option>
-                </select>
-              </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                Role selected: <span className="text-indigo-400 font-semibold">{selectedRole}</span>
-              </p>
             </div>
 
             <button
