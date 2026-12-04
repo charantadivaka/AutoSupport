@@ -2,83 +2,176 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { retryTransient, withTimeout } from '../../common/utils/retry';
+
+export type EmbeddingProviderName = 'openai' | 'gemini' | 'mock';
 
 @Injectable()
 export class EmbeddingService {
   private readonly logger = new Logger(EmbeddingService.name);
   readonly dimension = 1536;
+  readonly activeProviderName: EmbeddingProviderName;
+
   private openAiClient: OpenAI | null = null;
   private geminiClient: GoogleGenerativeAI | null = null;
+  private readonly openAiModel: string;
+  private readonly geminiModel: string;
+  private readonly timeoutMs: number;
+  private readonly retryAttempts: number;
 
   constructor(private readonly configService: ConfigService) {
-    const openaiKey = this.configService.get<string>('OPENAI_API_KEY');
-    if (openaiKey && !openaiKey.includes('placeholder') && openaiKey.length > 10) {
-      this.openAiClient = new OpenAI({ apiKey: openaiKey });
-      this.logger.log('OpenAI Embedding client initialized (text-embedding-3-small, 1536 dims)');
-    }
+    const configured = (
+      this.configService.get<string>('EMBEDDING_PROVIDER') ||
+      this.configService.get<string>('LLM_PROVIDER') ||
+      'mock'
+    )
+      .trim()
+      .toLowerCase();
 
+    const envModel = this.configService.get<string>('EMBEDDING_MODEL')?.trim();
+    this.openAiModel =
+      envModel && envModel.startsWith('text-embedding-3')
+        ? envModel
+        : 'text-embedding-3-small';
+    this.geminiModel =
+      envModel && !envModel.startsWith('text-embedding-3')
+        ? envModel
+        : 'text-embedding-004';
+
+    this.timeoutMs = Number(this.configService.get('LLM_TIMEOUT_MS') || 20000);
+    this.retryAttempts = Math.max(
+      1,
+      Number(this.configService.get('LLM_RETRY_ATTEMPTS') || 2),
+    );
+
+    const openaiKey = this.configService.get<string>('OPENAI_API_KEY');
     const geminiKey = this.configService.get<string>('GEMINI_API_KEY');
-    if (geminiKey && !geminiKey.includes('placeholder') && geminiKey.length > 10) {
+
+    if (
+      configured === 'openai' &&
+      openaiKey &&
+      !openaiKey.includes('placeholder') &&
+      openaiKey.length > 10
+    ) {
+      this.openAiClient = new OpenAI({
+        apiKey: openaiKey,
+        timeout: this.timeoutMs,
+        maxRetries: 0,
+      });
+      this.activeProviderName = 'openai';
+      this.logger.log(
+        `Embedding provider initialized: openai (${this.openAiModel}, ${this.dimension} dims)`,
+      );
+    } else if (
+      configured === 'gemini' &&
+      geminiKey &&
+      !geminiKey.includes('placeholder') &&
+      geminiKey.length > 10
+    ) {
       this.geminiClient = new GoogleGenerativeAI(geminiKey);
-      this.logger.log('Gemini Embedding client initialized');
+      this.activeProviderName = 'gemini';
+      this.logger.log(
+        `Embedding provider initialized: gemini (${this.geminiModel}, zero-padded to ${this.dimension} dims)`,
+      );
+    } else {
+      this.activeProviderName = 'mock';
+      if (configured !== 'mock') {
+        this.logger.warn(
+          `Embedding provider "${configured}" has no valid API key configured; using deterministic mock embeddings.`,
+        );
+      } else {
+        this.logger.log(
+          `Embedding provider initialized: mock (${this.dimension} dims)`,
+        );
+      }
     }
   }
 
-  async generateEmbedding(text: string): Promise<number[]> {
-    const cleanText = text.replace(/\n+/g, ' ').trim();
+  private normalizeText(text: string): string {
+    return text.replace(/\n+/g, ' ').trim();
+  }
 
-    // 1. Try OpenAI text-embedding-3-small if configured
-    if (this.openAiClient) {
-      try {
-        const response = await this.openAiClient.embeddings.create({
-          model: 'text-embedding-3-small',
+  private callWithRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    return retryTransient(() => withTimeout(fn(), this.timeoutMs, label), {
+      attempts: this.retryAttempts,
+      delayMs: 400,
+      label,
+    });
+  }
+
+  async generateEmbedding(text: string): Promise<number[]> {
+    const cleanText = this.normalizeText(text);
+
+    if (this.activeProviderName === 'openai' && this.openAiClient) {
+      const response = await this.callWithRetry('openai.embedding', () =>
+        this.openAiClient!.embeddings.create({
+          model: this.openAiModel,
           input: cleanText,
           dimensions: this.dimension,
-        });
-        return response.data[0].embedding;
-      } catch (err: any) {
-        this.logger.warn(`OpenAI embedding failed: ${err.message}. Using deterministic fallback.`);
-      }
+        }),
+      );
+      return response.data[0].embedding;
     }
 
-    // 2. Try Gemini text-embedding-004 if configured
-    if (this.geminiClient) {
-      try {
-        const model = this.geminiClient.getGenerativeModel({ model: 'text-embedding-004' });
-        const res = await model.embedContent(cleanText);
-        const rawVector = res.embedding.values;
-        // Project/pad 768 to 1536
-        return this.padOrProjectVector(rawVector, this.dimension);
-      } catch (err: any) {
-        this.logger.warn(`Gemini embedding failed: ${err.message}. Using deterministic fallback.`);
-      }
+    if (this.activeProviderName === 'gemini' && this.geminiClient) {
+      const model = this.geminiClient.getGenerativeModel({
+        model: this.geminiModel,
+      });
+      const res = await this.callWithRetry('gemini.embedding', () =>
+        model.embedContent(cleanText),
+      );
+      return this.padOrProjectVector(res.embedding.values, this.dimension);
     }
 
-    // 3. Deterministic semantic mock embedding
     return this.generateDeterministicVector(cleanText, this.dimension);
   }
 
   async generateBatchEmbeddings(texts: string[]): Promise<number[][]> {
-    const embeddings: number[][] = [];
-    for (const text of texts) {
-      const vec = await this.generateEmbedding(text);
-      embeddings.push(vec);
+    if (texts.length === 0) {
+      return [];
     }
-    return embeddings;
+
+    const cleaned = texts.map((t) => this.normalizeText(t));
+
+    if (this.activeProviderName === 'openai' && this.openAiClient) {
+      const batchSize = 50;
+      const results: number[][] = [];
+      for (let i = 0; i < cleaned.length; i += batchSize) {
+        const slice = cleaned.slice(i, i + batchSize);
+        const response = await this.callWithRetry('openai.embeddings.batch', () =>
+          this.openAiClient!.embeddings.create({
+            model: this.openAiModel,
+            input: slice,
+            dimensions: this.dimension,
+          }),
+        );
+        const ordered = [...response.data].sort((a, b) => a.index - b.index);
+        for (const item of ordered) {
+          results.push(item.embedding);
+        }
+      }
+      return results;
+    }
+
+    if (this.activeProviderName === 'gemini' && this.geminiClient) {
+      const concurrency = 5;
+      const results: number[][] = [];
+      for (let i = 0; i < cleaned.length; i += concurrency) {
+        const slice = cleaned.slice(i, i + concurrency);
+        const batchVecs = await Promise.all(
+          slice.map((item) => this.generateEmbedding(item)),
+        );
+        results.push(...batchVecs);
+      }
+      return results;
+    }
+
+    return cleaned.map((item) =>
+      this.generateDeterministicVector(item, this.dimension),
+    );
   }
 
   private padOrProjectVector(vector: number[], targetDim: number): number[] {
-    // Bug #2 fix: The previous implementation used cyclic tiling (i % vector.length),
-    // which duplicates the first 768 Gemini values into positions 769-1536.
-    // This makes every pair of Gemini embeddings artificially similar because the
-    // second half of the vector is perfectly correlated with the first half.
-    //
-    // Fix: truncate or zero-pad instead. If the vector is shorter than targetDim,
-    // copy real values and leave the rest as zeros. This preserves genuine
-    // semantic signal in the first 768 dims and keeps the padding inert.
-    //
-    // NOTE: Ideally, change DocumentChunk.embedding to vector(768) to store native
-    // Gemini embeddings without any padding. The schema change requires a migration.
     if (vector.length >= targetDim) {
       return this.l2Normalize(vector.slice(0, targetDim));
     }
@@ -91,8 +184,8 @@ export class EmbeddingService {
 
   /**
    * Generates a 1536-dimensional L2-normalized unit vector based on text token hashes.
-   * Semantically similar texts will hash to overlapping vector dimensions, yielding
-   * realistic cosine similarity scores for pgvector testing!
+   * Used only when activeProviderName === 'mock' so real semantic vector spaces
+   * are never polluted by incompatible hash vectors.
    */
   generateDeterministicVector(text: string, dim: number): number[] {
     const vector = new Array(dim).fill(0);
@@ -115,11 +208,10 @@ export class EmbeddingService {
       }
 
       const index = Math.abs(hash) % dim;
-      const weight = 1 + (word.length / 10);
+      const weight = 1 + word.length / 10;
       vector[index] += weight;
 
-      // Secondary hash for spread
-      const index2 = Math.abs((hash * 31) + 17) % dim;
+      const index2 = Math.abs(hash * 31 + 17) % dim;
       vector[index2] += weight * 0.5;
     }
 

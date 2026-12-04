@@ -84,15 +84,32 @@ export class KnowledgeService {
         throw new Error('No text content could be extracted from the document');
       }
 
-      // 4. Generate embeddings and save chunks
-      for (const chunk of chunks) {
-        const chunkId = uuidv4();
-        const embedding = await this.embeddingService.generateEmbedding(chunk.content);
-        const vectorStr = `[${embedding.join(',')}]`;
+      // 4. Generate embeddings in batch before opening DB transaction
+      const embeddings = await this.embeddingService.generateBatchEmbeddings(
+        chunks.map((c) => c.content),
+      );
 
-        // Store chunk with pgvector embedding
-        try {
-          await this.prisma.$executeRaw`
+      if (embeddings.length !== chunks.length) {
+        throw new Error(
+          `Embedding count mismatch: expected ${chunks.length}, received ${embeddings.length}`,
+        );
+      }
+
+      // 5. Persist all chunks with pgvector embeddings and mark COMPLETED atomically
+      const updatedDoc = await this.prisma.$transaction(async (tx) => {
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const embedding = embeddings[i];
+          if (!Array.isArray(embedding) || embedding.length !== this.embeddingService.dimension) {
+            throw new Error(
+              `Invalid embedding dimension for chunk ${chunk.chunkIndex}: expected ${this.embeddingService.dimension}, got ${embedding?.length ?? 0}`,
+            );
+          }
+
+          const chunkId = uuidv4();
+          const vectorStr = `[${embedding.join(',')}]`;
+
+          await tx.$executeRaw`
             INSERT INTO "document_chunks" (
               "id", "documentId", "chunkIndex", "content", "pageNumber", "embedding", "metadata", "createdAt"
             ) VALUES (
@@ -106,29 +123,15 @@ export class KnowledgeService {
               NOW()
             );
           `;
-        } catch {
-          // If raw vector execution fails (e.g. pgvector not enabled on local connection or mock DB in tests),
-          // fallback to standard Prisma create without raw vector
-          await this.prisma.documentChunk.create({
-            data: {
-              id: chunkId,
-              documentId: document.id,
-              chunkIndex: chunk.chunkIndex,
-              content: chunk.content,
-              pageNumber: chunk.pageNumber,
-              metadata: chunk.metadata as any,
-            },
-          });
         }
-      }
 
-      // 5. Mark document COMPLETED
-      const updatedDoc = await this.prisma.knowledgeDocument.update({
-        where: { id: document.id },
-        data: { processingStatus: ProcessingStatus.COMPLETED },
-        include: {
-          _count: { select: { chunks: true } },
-        },
+        return tx.knowledgeDocument.update({
+          where: { id: document.id },
+          data: { processingStatus: ProcessingStatus.COMPLETED },
+          include: {
+            _count: { select: { chunks: true } },
+          },
+        });
       });
 
       this.logger.log(
@@ -138,6 +141,14 @@ export class KnowledgeService {
       return updatedDoc;
     } catch (err: any) {
       this.logger.error(`Document processing failed for ${document.id}: ${err.message}`);
+
+      if (fs.existsSync(storagePath)) {
+        try {
+          fs.unlinkSync(storagePath);
+        } catch (unlinkErr: any) {
+          this.logger.warn(`Failed to clean up file ${storagePath}: ${unlinkErr.message}`);
+        }
+      }
 
       await this.prisma.knowledgeDocument.update({
         where: { id: document.id },

@@ -33,21 +33,25 @@ describe('KnowledgeService', () => {
         TextChunkerService,
         {
           provide: PrismaService,
-          useValue: {
-            knowledgeDocument: {
-              create: jest.fn(),
-              findMany: jest.fn(),
-              findUnique: jest.fn(),
-              update: jest.fn(),
-              delete: jest.fn(),
-            },
-            documentChunk: {
-              create: jest.fn(),
-              findMany: jest.fn(),
-            },
-            $executeRaw: jest.fn().mockResolvedValue(1),
-            $queryRaw: jest.fn().mockResolvedValue([]),
-          },
+          useValue: (() => {
+            const prismaMock: any = {
+              knowledgeDocument: {
+                create: jest.fn(),
+                findMany: jest.fn(),
+                findUnique: jest.fn(),
+                update: jest.fn(),
+                delete: jest.fn(),
+              },
+              documentChunk: {
+                create: jest.fn(),
+                findMany: jest.fn(),
+              },
+              $executeRaw: jest.fn().mockResolvedValue(1),
+              $queryRaw: jest.fn().mockResolvedValue([]),
+            };
+            prismaMock.$transaction = jest.fn((cb: (tx: any) => any) => cb(prismaMock));
+            return prismaMock;
+          })(),
         },
         {
           provide: TextExtractorService,
@@ -62,7 +66,13 @@ describe('KnowledgeService', () => {
         {
           provide: EmbeddingService,
           useValue: {
+            dimension: 1536,
             generateEmbedding: jest.fn().mockResolvedValue(new Array(1536).fill(0.01)),
+            generateBatchEmbeddings: jest
+              .fn()
+              .mockImplementation((texts: string[]) =>
+                Promise.resolve(texts.map(() => new Array(1536).fill(0.01))),
+              ),
           },
         },
       ],
@@ -103,8 +113,85 @@ describe('KnowledgeService', () => {
       const result = await service.uploadDocument(mockFile, 'Return Policy', mockAdminId);
 
       expect(textExtractor.extractText).toHaveBeenCalled();
-      expect(embeddingService.generateEmbedding).toHaveBeenCalled();
+      expect(embeddingService.generateBatchEmbeddings).toHaveBeenCalled();
+      expect(prisma.$transaction).toHaveBeenCalled();
       expect(result.processingStatus).toBe(ProcessingStatus.COMPLETED);
+    });
+
+    it('should mark document FAILED and never insert null embeddings if pgvector write fails', async () => {
+      const mockFile: Express.Multer.File = {
+        fieldname: 'file',
+        originalname: 'policy.txt',
+        encoding: '7bit',
+        mimetype: 'text/plain',
+        size: 1024,
+        buffer: Buffer.from('All items can be returned within 30 days for a full refund.'),
+        stream: null as any,
+        destination: '',
+        filename: '',
+        path: '',
+      };
+
+      (prisma.knowledgeDocument.create as jest.Mock).mockResolvedValue(mockDoc);
+      (prisma.$executeRaw as jest.Mock).mockRejectedValueOnce(
+        new Error('pgvector extension missing'),
+      );
+      (prisma.knowledgeDocument.update as jest.Mock).mockResolvedValue({
+        ...mockDoc,
+        processingStatus: ProcessingStatus.FAILED,
+      });
+
+      await expect(
+        service.uploadDocument(mockFile, 'Return Policy', mockAdminId),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.documentChunk.create).not.toHaveBeenCalled();
+      expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: mockDoc.id },
+          data: expect.objectContaining({
+            processingStatus: ProcessingStatus.FAILED,
+            processingError: 'pgvector extension missing',
+          }),
+        }),
+      );
+    });
+
+    it('should mark document FAILED if embedding generation fails', async () => {
+      const mockFile: Express.Multer.File = {
+        fieldname: 'file',
+        originalname: 'policy.txt',
+        encoding: '7bit',
+        mimetype: 'text/plain',
+        size: 1024,
+        buffer: Buffer.from('All items can be returned within 30 days for a full refund.'),
+        stream: null as any,
+        destination: '',
+        filename: '',
+        path: '',
+      };
+
+      (prisma.knowledgeDocument.create as jest.Mock).mockResolvedValue(mockDoc);
+      (embeddingService.generateBatchEmbeddings as jest.Mock).mockRejectedValueOnce(
+        new Error('OpenAI rate limit'),
+      );
+      (prisma.knowledgeDocument.update as jest.Mock).mockResolvedValue({
+        ...mockDoc,
+        processingStatus: ProcessingStatus.FAILED,
+      });
+
+      await expect(
+        service.uploadDocument(mockFile, 'Return Policy', mockAdminId),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.knowledgeDocument.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            processingStatus: ProcessingStatus.FAILED,
+            processingError: 'OpenAI rate limit',
+          }),
+        }),
+      );
     });
 
     it('should reject files exceeding 10MB', async () => {
