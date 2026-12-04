@@ -135,7 +135,7 @@ model DocumentChunk {
   document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
   sources  MessageSource[]
 
-  // HNSW cosine index ("document_chunks_embedding_hnsw_idx") is managed in SQL migrations.
+  // HNSW cosine index ("document_chunks_embedding_hnsw_idx") and GIN full-text index ("document_chunks_content_tsv_idx") are managed in SQL migrations.
   @@unique([documentId, chunkIndex])
   @@index([documentId])
   @@map("document_chunks")

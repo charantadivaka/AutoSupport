@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ProcessingStatus } from '@prisma/client';
 import * as fs from 'fs';
-import { KnowledgeService } from './knowledge.service';
+import { KnowledgeService, fuseHybridRanks } from './knowledge.service';
 import { KnowledgeProcessor } from './knowledge.processor';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmbeddingService } from './services/embedding.service';
@@ -188,6 +188,78 @@ describe('KnowledgeService', () => {
       expect(results).toHaveLength(1);
       expect(results[0].similarityScore).toBe(0.895);
       expect(results[0].documentTitle).toBe('Return Policy');
+    });
+
+    it('should execute hybrid pgvector + tsvector RRF SQL query and preserve rrfScore', async () => {
+      (prisma.$queryRaw as jest.Mock).mockResolvedValue([
+        {
+          id: 'chunk-hybrid',
+          documentId: 'doc-123',
+          chunkIndex: 0,
+          content: 'Error ERR-5002 requires cache reset.',
+          pageNumber: 2,
+          similarityScore: '0.8420',
+          rrfScore: '0.032787',
+          documentTitle: 'Troubleshooting Guide',
+          originalFilename: 'troubleshooting.pdf',
+        },
+      ]);
+
+      const results = await service.searchSimilarChunks('error ERR-5002', 4, 0.5);
+
+      expect(embeddingService.generateEmbedding).toHaveBeenCalledWith('error ERR-5002');
+      const sqlCallArgs = (prisma.$queryRaw as jest.Mock).mock.calls[0];
+      const sqlText = Array.isArray(sqlCallArgs[0]) ? sqlCallArgs[0].join(' ') : String(sqlCallArgs[0]);
+      expect(sqlText).toContain('websearch_to_tsquery');
+      expect(sqlText).toContain('ts_rank_cd');
+      expect(sqlText).toContain('<=>');
+      expect(results[0].rrfScore).toBeCloseTo(0.032787, 6);
+    });
+
+    it('should fall back to keyword RRF ranking when raw query fails', async () => {
+      (prisma.$queryRaw as jest.Mock).mockRejectedValueOnce(new Error('pgvector unavailable'));
+      (prisma.documentChunk.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'chunk-weak',
+          documentId: 'doc-1',
+          chunkIndex: 0,
+          content: 'Error troubleshooting overview.',
+          pageNumber: 1,
+          document: { title: 'Guide', originalFilename: 'guide.txt' },
+        },
+        {
+          id: 'chunk-exact',
+          documentId: 'doc-1',
+          chunkIndex: 1,
+          content: 'Error ERR-5002 occurs during TLS handshake reset.',
+          pageNumber: 2,
+          document: { title: 'Guide', originalFilename: 'guide.txt' },
+        },
+      ]);
+
+      const results = await service.searchSimilarChunks('error err-5002 reset', 2, 0.5);
+
+      expect(results).toHaveLength(2);
+      expect(results[0].id).toBe('chunk-exact');
+      expect(results[0].rrfScore).toBeGreaterThan(results[1].rrfScore ?? 0);
+    });
+  });
+
+  describe('fuseHybridRanks (RRF)', () => {
+    it('boosts documents appearing in both vector and keyword rankings', () => {
+      const fused = fuseHybridRanks(
+        [
+          { id: 'vec-only-1', score: 0.91 },
+          { id: 'both', score: 0.78 },
+        ],
+        [
+          { id: 'kw-only-1', score: 0.85 },
+          { id: 'both', score: 0.72 },
+        ],
+      );
+
+      expect(fused.get('both')!.rrfScore).toBeGreaterThan(fused.get('vec-only-1')!.rrfScore);
+      expect(fused.get('both')!.rrfScore).toBeGreaterThan(fused.get('kw-only-1')!.rrfScore);
     });
   });
 

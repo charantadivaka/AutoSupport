@@ -20,8 +20,44 @@ export interface RetrievedChunk {
   content: string;
   pageNumber: number | null;
   similarityScore: number;
+  rrfScore?: number;
   documentTitle: string;
   originalFilename: string;
+}
+
+const RRF_K = 60;
+
+export function fuseHybridRanks(
+  vectorRanked: Array<{ id: string; score: number }>,
+  keywordRanked: Array<{ id: string; score: number }>,
+  k = RRF_K,
+): Map<string, { rrfScore: number; vectorScore: number; keywordScore: number }> {
+  const fused = new Map<
+    string,
+    { rrfScore: number; vectorScore: number; keywordScore: number }
+  >();
+
+  vectorRanked.forEach((item, idx) => {
+    const rank = idx + 1;
+    const prev = fused.get(item.id) ?? { rrfScore: 0, vectorScore: 0, keywordScore: 0 };
+    fused.set(item.id, {
+      ...prev,
+      vectorScore: item.score,
+      rrfScore: prev.rrfScore + 1 / (k + rank),
+    });
+  });
+
+  keywordRanked.forEach((item, idx) => {
+    const rank = idx + 1;
+    const prev = fused.get(item.id) ?? { rrfScore: 0, vectorScore: 0, keywordScore: 0 };
+    fused.set(item.id, {
+      ...prev,
+      keywordScore: item.score,
+      rrfScore: prev.rrfScore + 1 / (k + rank),
+    });
+  });
+
+  return fused;
 }
 
 @Injectable()
@@ -111,27 +147,78 @@ export class KnowledgeService {
     limit = 4,
     threshold = 0.5,
   ): Promise<RetrievedChunk[]> {
-    const queryEmbedding = await this.embeddingService.generateEmbedding(query);
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
+      return [];
+    }
+
+    const queryEmbedding = await this.embeddingService.generateEmbedding(trimmedQuery);
     const vectorStr = `[${queryEmbedding.join(',')}]`;
+    const candidateLimit = Math.max(limit * 5, 20);
 
     try {
-      // Execute pgvector cosine similarity search using <=> cosine distance operator
+      // Hybrid Search: fuse pgvector cosine similarity + PostgreSQL GIN tsvector ranking via RRF
       const rawResults: any[] = await this.prisma.$queryRaw`
-        SELECT 
+        WITH vector_candidates AS (
+          SELECT
+            dc.id,
+            (1 - (dc.embedding <=> ${vectorStr}::vector))::float AS vector_score,
+            ROW_NUMBER() OVER (ORDER BY dc.embedding <=> ${vectorStr}::vector ASC) AS vector_rank
+          FROM "document_chunks" dc
+          JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
+          WHERE dc.embedding IS NOT NULL
+            AND kd."processingStatus" = 'COMPLETED'
+          ORDER BY dc.embedding <=> ${vectorStr}::vector ASC
+          LIMIT ${candidateLimit}
+        ),
+        tsq AS (
+          SELECT websearch_to_tsquery('english', ${trimmedQuery}) AS q
+        ),
+        keyword_candidates AS (
+          SELECT
+            dc.id,
+            ts_rank_cd(to_tsvector('english', dc.content), tsq.q)::float AS keyword_score,
+            ROW_NUMBER() OVER (
+              ORDER BY ts_rank_cd(to_tsvector('english', dc.content), tsq.q) DESC
+            ) AS keyword_rank
+          FROM "document_chunks" dc
+          JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
+          CROSS JOIN tsq
+          WHERE kd."processingStatus" = 'COMPLETED'
+            AND to_tsvector('english', dc.content) @@ tsq.q
+          ORDER BY keyword_score DESC
+          LIMIT ${candidateLimit}
+        ),
+        fused AS (
+          SELECT
+            COALESCE(vc.id, kc.id) AS id,
+            COALESCE(vc.vector_score, 0)::float AS vector_score,
+            COALESCE(kc.keyword_score, 0)::float AS keyword_score,
+            (
+              COALESCE(1.0 / (${RRF_K}::float + vc.vector_rank), 0.0) +
+              COALESCE(1.0 / (${RRF_K}::float + kc.keyword_rank), 0.0)
+            )::float AS rrf_score
+          FROM vector_candidates vc
+          FULL OUTER JOIN keyword_candidates kc ON vc.id = kc.id
+        )
+        SELECT
           dc.id,
           dc."documentId",
           dc."chunkIndex",
           dc.content,
           dc."pageNumber",
-          1 - (dc.embedding <=> ${vectorStr}::vector) AS "similarityScore",
+          GREATEST(
+            f.vector_score,
+            CASE WHEN f.keyword_score > 0 THEN LEAST(0.95, 0.55 + f.keyword_score * 0.4) ELSE 0 END
+          )::float AS "similarityScore",
+          f.rrf_score AS "rrfScore",
           kd.title AS "documentTitle",
           kd."originalFilename"
-        FROM "document_chunks" dc
+        FROM fused f
+        JOIN "document_chunks" dc ON f.id = dc.id
         JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
-        WHERE dc.embedding IS NOT NULL
-          AND kd."processingStatus" = 'COMPLETED'
-          AND (1 - (dc.embedding <=> ${vectorStr}::vector)) >= ${threshold}
-        ORDER BY dc.embedding <=> ${vectorStr}::vector ASC
+        WHERE f.vector_score >= ${threshold} OR f.keyword_score > 0
+        ORDER BY f.rrf_score DESC, "similarityScore" DESC
         LIMIT ${limit};
       `;
 
@@ -142,12 +229,15 @@ export class KnowledgeService {
         content: r.content,
         pageNumber: r.pageNumber,
         similarityScore: Number(Number(r.similarityScore).toFixed(4)),
+        ...(r.rrfScore !== undefined && r.rrfScore !== null
+          ? { rrfScore: Number(Number(r.rrfScore).toFixed(6)) }
+          : {}),
         documentTitle: r.documentTitle,
         originalFilename: r.originalFilename,
       }));
     } catch (err: any) {
       this.logger.warn(
-        `pgvector raw query failed: ${err.message}. Using in-memory fallback retrieval for testing.`,
+        `Hybrid pgvector/tsvector query failed: ${err.message}. Using in-memory keyword RRF fallback.`,
       );
 
       // In-memory fallback retrieval
@@ -158,36 +248,48 @@ export class KnowledgeService {
         include: {
           document: { select: { title: true, originalFilename: true } },
         },
-        take: 20,
+        take: 50,
       });
 
-      const matched: RetrievedChunk[] = [];
-      const queryWords = query.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+      const queryTerms = trimmedQuery
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((w) => w.length > 2);
 
-      for (const c of chunks) {
-        const text = c.content.toLowerCase();
-        let matchCount = 0;
-        for (const w of queryWords) {
-          if (text.includes(w)) matchCount++;
-        }
+      const keywordScored = chunks
+        .map((c) => {
+          const text = c.content.toLowerCase();
+          let matchCount = 0;
+          for (const term of queryTerms) {
+            if (text.includes(term)) matchCount++;
+          }
+          const score = queryTerms.length > 0 ? matchCount / queryTerms.length : 0;
+          return { chunk: c, matchCount, score };
+        })
+        .filter((entry) => entry.matchCount > 0)
+        .sort((a, b) => b.score - a.score);
 
-        const score = queryWords.length > 0 ? matchCount / queryWords.length : 0;
-        if (score >= threshold || matchCount > 0) {
-          matched.push({
-            id: c.id,
-            documentId: c.documentId,
-            chunkIndex: c.chunkIndex,
-            content: c.content,
-            pageNumber: c.pageNumber,
+      const fusedMap = fuseHybridRanks(
+        [],
+        keywordScored.map((e) => ({ id: e.chunk.id, score: e.score })),
+      );
+
+      return keywordScored
+        .map(({ chunk, score }) => {
+          const rrf = fusedMap.get(chunk.id);
+          return {
+            id: chunk.id,
+            documentId: chunk.documentId,
+            chunkIndex: chunk.chunkIndex,
+            content: chunk.content,
+            pageNumber: chunk.pageNumber,
             similarityScore: Number((0.7 + score * 0.25).toFixed(4)),
-            documentTitle: c.document.title,
-            originalFilename: c.document.originalFilename,
-          });
-        }
-      }
-
-      return matched
-        .sort((a, b) => b.similarityScore - a.similarityScore)
+            rrfScore: rrf ? Number(rrf.rrfScore.toFixed(6)) : undefined,
+            documentTitle: chunk.document.title,
+            originalFilename: chunk.document.originalFilename,
+          };
+        })
+        .sort((a, b) => (b.rrfScore ?? 0) - (a.rrfScore ?? 0))
         .slice(0, limit);
     }
   }
