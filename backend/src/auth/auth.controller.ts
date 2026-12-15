@@ -48,14 +48,17 @@ export class AuthController {
     secure: boolean;
     sameSite: 'strict' | 'lax' | 'none';
   } {
-    const nodeEnv =
-      this.configService?.get<string>('NODE_ENV') ?? process.env.NODE_ENV;
+    const nodeEnv = this.configService
+      ? this.configService.get<string>('NODE_ENV')
+      : process.env.NODE_ENV;
     const isProduction = nodeEnv === 'production';
 
+    const configuredSameSite = this.configService
+      ? this.configService.get<string>('COOKIE_SAME_SITE')
+      : process.env.COOKIE_SAME_SITE;
+
     const rawSameSite = (
-      this.configService?.get<string>('COOKIE_SAME_SITE') ??
-      process.env.COOKIE_SAME_SITE ??
-      (isProduction ? 'strict' : 'lax')
+      configuredSameSite ?? (isProduction ? 'strict' : 'lax')
     )
       .trim()
       .toLowerCase();

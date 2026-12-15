@@ -13,6 +13,7 @@ import { AnalyticsModule } from './analytics/analytics.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { RedisModule } from './common/redis/redis.module';
 import { RedisThrottlerStorage } from './common/redis/redis-throttler.storage';
+import { buildThrottlerOptions } from './common/security/throttler-policy';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
@@ -37,26 +38,8 @@ import { validateEnvironment } from './common/config/env.validation';
      */
     ThrottlerModule.forRootAsync({
       inject: [RedisThrottlerStorage],
-      useFactory: (storage: RedisThrottlerStorage) => ({
-        storage,
-        throttlers: [
-          {
-            name: 'default',
-            ttl: 60000,
-            limit: 60,
-          },
-          {
-            name: 'ai',
-            ttl: 60000,
-            limit: 10,
-          },
-          {
-            name: 'auth',
-            ttl: 60000,
-            limit: 10,
-          },
-        ],
-      }),
+      useFactory: (storage: RedisThrottlerStorage) =>
+        buildThrottlerOptions(storage),
     }),
     IdempotencyModule,
     PrismaModule,
