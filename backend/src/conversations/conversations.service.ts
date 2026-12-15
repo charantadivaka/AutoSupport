@@ -16,6 +16,7 @@ import { wrapUntrustedKnowledge } from '../common/security/untrusted-context';
 import {
   assessEvidenceSufficiency,
   MIN_EVIDENCE_SIMILARITY,
+  sanitizeEvidenceCitations,
   selectVerifiedCitedChunks,
 } from './utils/citation-verifier';
 import { CreateConversationDto } from './dto/create-conversation.dto';
@@ -391,24 +392,61 @@ export class ConversationsService {
               retrievedChunks,
             );
 
-            const aiMessage = await this.prisma.message.create({
-              data: {
-                conversationId,
-                sender: MessageSender.AI,
-                content: llmResult.content,
-                metadata: {
-                  classification: JSON.parse(JSON.stringify(llmResult.classification)),
-                  modelUsed: llmResult.modelUsed,
-                  latencyMs: llmResult.latencyMs,
-                  tokensUsed: llmResult.tokensUsed ? JSON.parse(JSON.stringify(llmResult.tokensUsed)) : null,
-                  retrievedChunkCount: retrievedChunks.length,
-                  citedChunkCount: citedChunks.length,
-                  citationVerified: citedChunks.length > 0,
-                } as any,
-              },
-            });
+            if (citedChunks.length === 0) {
+              this.logger.warn(
+                `Unverified AI response (0 valid citations out of ${retrievedChunks.length} retrieved chunks) for conversation ${conversationId}; escalating to human agent.`,
+              );
 
-            if (citedChunks.length > 0) {
+              await this.prisma.conversation.update({
+                where: { id: conversationId },
+                data: { status: ConversationStatus.WAITING_AGENT },
+              });
+
+              await this.ticketsService.createTicket(conversation.customerId, {
+                conversationId,
+                subject: `Unverified AI Response Escalation (${conversationId.slice(0, 8)})`,
+                description: dto.content.trim(),
+                category: classification.intent || 'insufficient_evidence',
+                priority: TicketPriority.MEDIUM,
+              });
+
+              await this.prisma.message.create({
+                data: {
+                  conversationId,
+                  sender: MessageSender.SYSTEM,
+                  content:
+                    'I could not verify a grounded answer with citations from our knowledge base. To prevent inaccurate information, I have escalated your question to a human support agent.',
+                  metadata: {
+                    unverifiedCitation: true,
+                    escalated: true,
+                    intent: classification.intent,
+                    retrievedChunkCount: retrievedChunks.length,
+                  },
+                },
+              });
+            } else {
+              const verifiedContent = sanitizeEvidenceCitations(
+                llmResult.content,
+                retrievedChunks.length,
+              );
+
+              const aiMessage = await this.prisma.message.create({
+                data: {
+                  conversationId,
+                  sender: MessageSender.AI,
+                  content: verifiedContent,
+                  metadata: {
+                    classification: JSON.parse(JSON.stringify(llmResult.classification)),
+                    modelUsed: llmResult.modelUsed,
+                    latencyMs: llmResult.latencyMs,
+                    tokensUsed: llmResult.tokensUsed ? JSON.parse(JSON.stringify(llmResult.tokensUsed)) : null,
+                    retrievedChunkCount: retrievedChunks.length,
+                    citedChunkCount: citedChunks.length,
+                    citationVerified: true,
+                  } as any,
+                },
+              });
+
               for (const chunk of citedChunks) {
                 try {
                   await this.prisma.messageSource.create({

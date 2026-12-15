@@ -174,5 +174,32 @@ describe('AiService', () => {
       expect(anthropicClassify).toHaveBeenCalledTimes(1);
       expect(result.intent).toBe('shipping_order');
     });
+
+    it('propagates real provider failure in generateResponse instead of emitting mock policies', async () => {
+      const geminiGenerate = jest.fn().mockRejectedValueOnce(new Error('Gemini 503 unavailable'));
+      const config = {
+        get: jest.fn((key: string) => {
+          if (key === 'LLM_PROVIDER') return 'gemini';
+          if (key === 'LLM_RETRY_ATTEMPTS') return '1';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const gemini = {
+        name: 'gemini',
+        isAvailable: () => true,
+        generateResponse: geminiGenerate,
+      } as unknown as GeminiAiProvider;
+      const openai = { name: 'openai', isAvailable: () => false } as unknown as OpenAiProvider;
+      const anthropic = { name: 'anthropic', isAvailable: () => false } as unknown as AnthropicAiProvider;
+
+      const ai = new AiService(config, gemini, openai, mockProvider, anthropic);
+      const mockSpy = jest.spyOn(mockProvider, 'generateResponse');
+
+      await expect(ai.generateResponse('What is your return policy?')).rejects.toThrow(
+        'Gemini 503 unavailable',
+      );
+      expect(mockSpy).not.toHaveBeenCalled();
+    });
   });
 });

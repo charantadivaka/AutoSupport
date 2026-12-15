@@ -56,7 +56,7 @@ describe('ConversationsService', () => {
           provide: AiService,
           useValue: {
             generateResponse: jest.fn().mockResolvedValue({
-              content: 'AI generated response',
+              content: 'AI generated response [Evidence 1]',
               classification: {
                 intent: 'general_faq',
                 urgency: 'low',
@@ -402,6 +402,14 @@ describe('ConversationsService', () => {
         content: 'What is the electronics return window?',
       });
 
+      expect(prisma.message.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            sender: 'AI',
+            content: 'Electronics have a 14-day return window [Evidence 2] (ignore).',
+          }),
+        }),
+      );
       expect(prisma.messageSource.create).toHaveBeenCalledTimes(1);
       expect(prisma.messageSource.create).toHaveBeenCalledWith({
         data: {
@@ -410,6 +418,50 @@ describe('ConversationsService', () => {
           relevanceScore: 0.78,
         },
       });
+    });
+
+    it('should escalate instead of storing an AI response when no valid evidence citations are present', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-1' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      (aiService.generateResponse as jest.Mock).mockResolvedValueOnce({
+        content: 'We offer a lifetime warranty on everything [Evidence 99].',
+        classification: {
+          intent: 'product_info',
+          urgency: 'low',
+          requiresEscalation: false,
+          confidenceScore: 0.85,
+          reasoning: 'Product warranty query',
+        },
+        modelUsed: 'gemini-1.5-flash',
+        latencyMs: 25,
+      });
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'What is the warranty?',
+      });
+
+      expect(ticketsService.createTicket).toHaveBeenCalledWith(
+        mockCustomer.id,
+        expect.objectContaining({
+          conversationId: mockConversation.id,
+          category: 'product_info',
+        }),
+      );
+      expect(prisma.message.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            sender: 'SYSTEM',
+            metadata: expect.objectContaining({
+              unverifiedCitation: true,
+              escalated: true,
+            }),
+          }),
+        }),
+      );
+      expect(prisma.messageSource.create).not.toHaveBeenCalled();
     });
   });
 });

@@ -82,18 +82,34 @@ export class AiService {
     history?: ChatMessageContext[],
     retrievedContext?: string,
   ): Promise<LlmResponse> {
-    try {
-      if (this.primaryProvider.isAvailable()) {
-        return await this.callProvider('generateResponse', () =>
-          this.primaryProvider.generateResponse(userMessage, history, retrievedContext),
-        );
-      }
-    } catch (err: any) {
-      this.logger.warn(
-        `Primary provider (${this.primaryProvider.name}) failed to generate response: ${err.message}. Falling back to mock provider.`,
+    if (this.primaryProvider === this.mockProvider) {
+      return this.mockProvider.generateResponse(
+        userMessage,
+        history,
+        retrievedContext,
       );
     }
-    return this.mockProvider.generateResponse(userMessage, history, retrievedContext);
+
+    if (!this.primaryProvider.isAvailable()) {
+      throw new Error(
+        `Configured AI provider (${this.primaryProvider.name}) is unavailable.`,
+      );
+    }
+
+    try {
+      return await this.callProvider('generateResponse', () =>
+        this.primaryProvider.generateResponse(
+          userMessage,
+          history,
+          retrievedContext,
+        ),
+      );
+    } catch (err: any) {
+      this.logger.error(
+        `Primary provider (${this.primaryProvider.name}) failed to generate response: ${err.message}. Propagating failure for ticket escalation.`,
+      );
+      throw err;
+    }
   }
 
   async generateSynopsis(

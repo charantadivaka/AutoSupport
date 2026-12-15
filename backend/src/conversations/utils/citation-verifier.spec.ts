@@ -1,6 +1,7 @@
 import { RetrievedChunk } from '../../knowledge/knowledge.service';
 import {
   assessEvidenceSufficiency,
+  sanitizeEvidenceCitations,
   selectVerifiedCitedChunks,
 } from './citation-verifier';
 
@@ -50,6 +51,16 @@ describe('citation-verifier', () => {
     it('returns empty array when response makes no evidence citations', () => {
       const chunks = [makeChunk(1, 0.9)];
       expect(selectVerifiedCitedChunks('General answer without citations.', chunks)).toEqual([]);
+    });
+  });
+
+  describe('sanitizeEvidenceCitations', () => {
+    it('strips out-of-range [Evidence N] markers while preserving valid citations', () => {
+      const cleaned = sanitizeEvidenceCitations(
+        'Electronics have a 14-day window [Evidence 2]. Warranty is covered [Evidence 99] and [Evidence 0].',
+        2,
+      );
+      expect(cleaned).toBe('Electronics have a 14-day window [Evidence 2]. Warranty is covered and.');
     });
   });
 });

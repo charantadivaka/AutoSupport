@@ -69,3 +69,31 @@ export function selectVerifiedCitedChunks(
     .sort((a, b) => a - b)
     .map((idx) => retrievedChunks[idx]);
 }
+
+/**
+ * Removes out-of-range or fabricated [Evidence N] markers from an LLM response
+ * while preserving valid 1-based references within [1..totalRetrieved].
+ */
+export function sanitizeEvidenceCitations(
+  responseContent: string,
+  totalRetrieved: number,
+): string {
+  if (!responseContent) {
+    return responseContent;
+  }
+
+  return responseContent
+    .replace(/\s*\[Evidence\s+(\d+)\]/gi, (fullMatch, numStr: string) => {
+      const oneBased = Number(numStr);
+      if (
+        Number.isInteger(oneBased) &&
+        oneBased >= 1 &&
+        oneBased <= totalRetrieved
+      ) {
+        return fullMatch;
+      }
+      return '';
+    })
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
