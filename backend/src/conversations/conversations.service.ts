@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   ForbiddenException,
@@ -11,7 +12,7 @@ import { AiService } from '../ai/ai.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { KnowledgeService, RetrievedChunk } from '../knowledge/knowledge.service';
 import { GuardrailsService } from '../common/guardrails/guardrails.service';
-import { RealtimeService } from '../realtime/realtime.service';
+import { ConversationStreamPayload, RealtimeService } from '../realtime/realtime.service';
 import { wrapUntrustedKnowledge } from '../common/security/untrusted-context';
 import {
   assessEvidenceSufficiency,
@@ -27,6 +28,21 @@ import {
   buildPaginatedResponse,
   normalizePagination,
 } from '../common/dto/pagination-query.dto';
+
+const MESSAGE_WITH_SOURCES_INCLUDE = {
+  sources: {
+    include: {
+      documentChunk: {
+        select: {
+          content: true,
+          pageNumber: true,
+          document: { select: { title: true, originalFilename: true } },
+        },
+      },
+    },
+  },
+  feedback: true,
+};
 
 @Injectable()
 export class ConversationsService {
@@ -60,13 +76,19 @@ export class ConversationsService {
 
     this.logger.log(`Created conversation ${conversation.id} for user ${customerId}`);
 
-    if (dto?.initialMessage) {
+    const initialContent = dto?.initialMessage?.trim();
+    if (initialContent) {
       await this.addMessage(conversation.id, customerId, role, {
-        content: dto.initialMessage,
+        content: initialContent,
       });
+      return this.findOne(conversation.id, customerId, role);
     }
 
-    return this.findOne(conversation.id, customerId, role);
+    return {
+      ...conversation,
+      messages: [],
+      tickets: [],
+    };
   }
 
   async findAllForUser(
@@ -113,20 +135,7 @@ export class ConversationsService {
         },
         messages: {
           orderBy: { createdAt: 'asc' },
-          include: {
-            sources: {
-              include: {
-                documentChunk: {
-                  select: {
-                    content: true,
-                    pageNumber: true,
-                    document: { select: { title: true, originalFilename: true } },
-                  },
-                },
-              },
-            },
-            feedback: true,
-          },
+          include: MESSAGE_WITH_SOURCES_INCLUDE,
         },
         tickets: {
           orderBy: { createdAt: 'desc' },
@@ -176,20 +185,7 @@ export class ConversationsService {
     return this.prisma.message.findMany({
       where: { conversationId: id },
       orderBy: { createdAt: 'asc' },
-      include: {
-        sources: {
-          include: {
-            documentChunk: {
-              select: {
-                content: true,
-                pageNumber: true,
-                document: { select: { title: true, originalFilename: true } },
-              },
-            },
-          },
-        },
-        feedback: true,
-      },
+      include: MESSAGE_WITH_SOURCES_INCLUDE,
     });
   }
 
@@ -199,42 +195,82 @@ export class ConversationsService {
     role: Role,
     dto: CreateMessageDto,
   ) {
-    // 1. Verify existence and authorization
-    const conversation = await this.findOne(conversationId, userId, role);
+    const trimmedContent = dto.content?.trim() ?? '';
+    if (!trimmedContent) {
+      throw new BadRequestException('Message content cannot be empty');
+    }
+
+    // 1. Lightweight existence & authorization check (avoids loading full history twice)
+    const conversation = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: {
+        id: true,
+        customerId: true,
+        status: true,
+        tickets: {
+          where: { status: { not: TicketStatus.RESOLVED } },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, status: true },
+        },
+      },
+    });
+
+    if (!conversation) {
+      throw new NotFoundException(`Conversation with ID ${conversationId} not found`);
+    }
+
+    if (role === Role.CUSTOMER && conversation.customerId !== userId) {
+      throw new ForbiddenException(
+        'Access denied: You do not have permission to view this conversation',
+      );
+    }
 
     const sender =
       role === Role.CUSTOMER ? MessageSender.CUSTOMER : MessageSender.AGENT;
 
     // 2. Persist incoming customer or agent message
-    await this.prisma.message.create({
+    const incomingMessage = await this.prisma.message.create({
       data: {
         conversationId,
         sender,
-        content: dto.content.trim(),
+        content: trimmedContent,
         metadata: dto.metadata || {},
       },
     });
 
-    // Update conversation timestamp
+    const shouldReopenOnFollowUp =
+      conversation.status === ConversationStatus.RESOLVED &&
+      sender === MessageSender.CUSTOMER;
+
+    // Update conversation timestamp and reopen RESOLVED threads on customer follow-up
     await this.prisma.conversation.update({
       where: { id: conversationId },
-      data: { updatedAt: new Date() },
+      data: {
+        updatedAt: new Date(),
+        ...(shouldReopenOnFollowUp ? { status: ConversationStatus.ACTIVE } : {}),
+      },
     });
 
     // 3. Customer messages: skip AI/RAG while a human agent handoff or active ticket
     //    is in progress so the bot does not interrupt human support.
+    const activeTicket = (conversation.tickets || []).find(
+      (t) => t.status !== TicketStatus.RESOLVED,
+    );
     const hasActiveHumanHandoff =
       conversation.status === ConversationStatus.WAITING_AGENT ||
-      (conversation.tickets || []).some(
-        (t) => t.status !== TicketStatus.RESOLVED,
-      );
+      Boolean(activeTicket);
+
+    let updateReason: ConversationStreamPayload['reason'] =
+      sender === MessageSender.AGENT ? 'agent_reply' : 'customer_message';
+    let updatedConversationStatus: ConversationStatus | undefined =
+      shouldReopenOnFollowUp ? ConversationStatus.ACTIVE : undefined;
 
     if (sender === MessageSender.CUSTOMER && hasActiveHumanHandoff) {
       this.logger.log(
         `Skipping AI reply for conversation ${conversationId} (active human handoff)`,
       );
     } else if (sender === MessageSender.CUSTOMER) {
-      const scanResult = this.guardrails.scan(dto.content.trim());
+      const scanResult = this.guardrails.scan(trimmedContent);
       if (!scanResult.safe) {
         this.logger.warn(
           `Guardrail blocked message from user ${userId}: flags=[${scanResult.flags.join(', ')}]`,
@@ -253,25 +289,13 @@ export class ConversationsService {
           },
         });
         this.realtimeService?.emitConversationUpdate(conversationId, {
+          ...(updatedConversationStatus ? { status: updatedConversationStatus } : {}),
           reason: 'guardrail_blocked',
         });
         return this.prisma.message.findMany({
           where: { conversationId },
           orderBy: { createdAt: 'asc' },
-          include: {
-            sources: {
-              include: {
-                documentChunk: {
-                  select: {
-                    content: true,
-                    pageNumber: true,
-                    document: { select: { title: true, originalFilename: true } },
-                  },
-                },
-              },
-            },
-            feedback: true,
-          },
+          include: MESSAGE_WITH_SOURCES_INCLUDE,
         });
       }
 
@@ -279,12 +303,12 @@ export class ConversationsService {
         let retrievedChunks: RetrievedChunk[] = [];
         try {
           retrievedChunks = await this.knowledgeService.searchSimilarChunks(
-            dto.content.trim(),
+            trimmedContent,
             4,
             MIN_EVIDENCE_SIMILARITY,
           );
           this.logger.log(
-            `RAG retrieved ${retrievedChunks.length} chunks for query length=${dto.content.trim().length}`,
+            `RAG retrieved ${retrievedChunks.length} chunks for query length=${trimmedContent.length}`,
           );
         } catch (err: any) {
           this.logger.warn(`RAG retrieval warning: ${err.message}`);
@@ -308,7 +332,7 @@ export class ConversationsService {
           await this.ticketsService.createTicket(conversation.customerId, {
             conversationId,
             subject: `Insufficient KB Evidence (${conversationId.slice(0, 8)})`,
-            description: dto.content.trim(),
+            description: trimmedContent,
             category: 'insufficient_evidence',
             priority: TicketPriority.MEDIUM,
           });
@@ -326,20 +350,33 @@ export class ConversationsService {
               },
             },
           });
+
+          updateReason = 'escalated';
+          updatedConversationStatus = ConversationStatus.WAITING_AGENT;
         } else {
           const retrievedContext = wrapUntrustedKnowledge(retrievedChunks) || undefined;
 
-          // Bug #26 fix: Filter out SYSTEM messages so they do not confuse LLM context
-          const historyContext: ChatMessageContext[] = conversation.messages
-            .filter((m) => m.sender !== MessageSender.SYSTEM)
-            .slice(-6)
+          // Fetch only recent non-SYSTEM turns when actually invoking the LLM
+          const recentMessages = await this.prisma.message.findMany({
+            where: {
+              conversationId,
+              id: { not: incomingMessage.id },
+              sender: { not: MessageSender.SYSTEM },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 6,
+            select: { sender: true, content: true },
+          });
+
+          const historyContext: ChatMessageContext[] = [...recentMessages]
+            .reverse()
             .map((m) => ({
               role: m.sender === MessageSender.CUSTOMER ? 'customer' : 'assistant',
               content: m.content,
             }));
 
           const llmResult = await this.aiService.generateResponse(
-            dto.content.trim(),
+            trimmedContent,
             historyContext,
             retrievedContext,
           );
@@ -370,7 +407,7 @@ export class ConversationsService {
             await this.ticketsService.createTicket(conversation.customerId, {
               conversationId,
               subject,
-              description: dto.content.trim(),
+              description: trimmedContent,
               category: classification.intent,
               priority: ticketPriority,
             });
@@ -387,6 +424,9 @@ export class ConversationsService {
                 },
               },
             });
+
+            updateReason = 'escalated';
+            updatedConversationStatus = ConversationStatus.WAITING_AGENT;
           } else {
             const citedChunks = selectVerifiedCitedChunks(
               llmResult.content,
@@ -406,7 +446,7 @@ export class ConversationsService {
               await this.ticketsService.createTicket(conversation.customerId, {
                 conversationId,
                 subject: `Unverified AI Response Escalation (${conversationId.slice(0, 8)})`,
-                description: dto.content.trim(),
+                description: trimmedContent,
                 category: classification.intent || 'insufficient_evidence',
                 priority: TicketPriority.MEDIUM,
               });
@@ -425,6 +465,9 @@ export class ConversationsService {
                   },
                 },
               });
+
+              updateReason = 'escalated';
+              updatedConversationStatus = ConversationStatus.WAITING_AGENT;
             } else {
               const verifiedContent = sanitizeEvidenceCitations(
                 llmResult.content,
@@ -448,19 +491,19 @@ export class ConversationsService {
                 },
               });
 
-              for (const chunk of citedChunks) {
-                try {
-                  await this.prisma.messageSource.create({
-                    data: {
-                      messageId: aiMessage.id,
-                      documentChunkId: chunk.id,
-                      relevanceScore: chunk.similarityScore,
-                    },
-                  });
-                } catch (err: any) {
-                  this.logger.warn(`Could not save message source citation: ${err.message}`);
-                }
+              try {
+                await this.prisma.messageSource.createMany({
+                  data: citedChunks.map((chunk) => ({
+                    messageId: aiMessage.id,
+                    documentChunkId: chunk.id,
+                    relevanceScore: chunk.similarityScore,
+                  })),
+                });
+              } catch (err: any) {
+                this.logger.warn(`Could not save message source citations: ${err.message}`);
               }
+
+              updateReason = 'ai_reply';
             }
           }
         }
@@ -472,7 +515,7 @@ export class ConversationsService {
           await this.ticketsService.createTicket(conversation.customerId, {
             conversationId,
             subject: `AI service failure (${conversationId.slice(0, 8)})`,
-            description: dto.content.trim(),
+            description: trimmedContent,
             category: 'unknown',
             priority: TicketPriority.HIGH,
           });
@@ -490,16 +533,16 @@ export class ConversationsService {
             },
           },
         });
+        updateReason = 'escalated';
+        updatedConversationStatus = ConversationStatus.WAITING_AGENT;
       }
     }
 
     this.realtimeService?.emitConversationUpdate(conversationId, {
-      reason: hasActiveHumanHandoff ? 'customer_message' : 'ai_reply',
+      ...(updatedConversationStatus ? { status: updatedConversationStatus } : {}),
+      reason: updateReason,
     });
 
-    const activeTicket = (conversation.tickets || []).find(
-      (t) => t.status !== TicketStatus.RESOLVED,
-    );
     if (sender === MessageSender.CUSTOMER && activeTicket) {
       this.realtimeService?.emitTicketUpdate('ticket.updated', activeTicket.id, {
         conversationId,
@@ -512,20 +555,7 @@ export class ConversationsService {
     return this.prisma.message.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'asc' },
-      include: {
-        sources: {
-          include: {
-            documentChunk: {
-              select: {
-                content: true,
-                pageNumber: true,
-                document: { select: { title: true, originalFilename: true } },
-              },
-            },
-          },
-        },
-        feedback: true,
-      },
+      include: MESSAGE_WITH_SOURCES_INCLUDE,
     });
   }
 }

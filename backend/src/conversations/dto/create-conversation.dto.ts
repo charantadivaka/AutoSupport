@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class CreateConversationDto {
@@ -8,6 +9,9 @@ export class CreateConversationDto {
     required: false,
   })
   @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() || undefined : value,
+  )
   @IsString()
   @MaxLength(4000, { message: 'Initial message cannot exceed 4000 characters' })
   initialMessage?: string;

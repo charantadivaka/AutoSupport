@@ -1,12 +1,19 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { ConversationStatus, Role, TicketStatus } from '@prisma/client';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common';
+import { ConversationStatus, MessageSender, Role, TicketStatus } from '@prisma/client';
 import { ConversationsService } from './conversations.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { KnowledgeService } from '../knowledge/knowledge.service';
 import { GuardrailsService } from '../common/guardrails/guardrails.service';
+import { RealtimeService } from '../realtime/realtime.service';
+import { CreateMessageDto } from './dto/create-message.dto';
 
 describe('ConversationsService', () => {
   let service: ConversationsService;
@@ -14,6 +21,7 @@ describe('ConversationsService', () => {
   let aiService: AiService;
   let ticketsService: TicketsService;
   let knowledgeService: KnowledgeService;
+  let realtimeService: RealtimeService;
 
   const mockCustomer = { id: 'cust-1', name: 'Alice Customer', email: 'alice@example.com' };
   const mockOtherCustomer = { id: 'cust-2', name: 'Bob Other', email: 'bob@example.com' };
@@ -49,6 +57,7 @@ describe('ConversationsService', () => {
             },
             messageSource: {
               create: jest.fn().mockResolvedValue({}),
+              createMany: jest.fn().mockResolvedValue({ count: 1 }),
             },
           },
         },
@@ -93,6 +102,13 @@ describe('ConversationsService', () => {
           },
         },
         GuardrailsService,
+        {
+          provide: RealtimeService,
+          useValue: {
+            emitConversationUpdate: jest.fn(),
+            emitTicketUpdate: jest.fn(),
+          },
+        },
       ],
     }).compile();
 
@@ -101,6 +117,7 @@ describe('ConversationsService', () => {
     aiService = module.get<AiService>(AiService);
     ticketsService = module.get<TicketsService>(TicketsService);
     knowledgeService = module.get<KnowledgeService>(KnowledgeService);
+    realtimeService = module.get<RealtimeService>(RealtimeService);
   });
 
   it('should be defined', () => {
@@ -410,13 +427,15 @@ describe('ConversationsService', () => {
           }),
         }),
       );
-      expect(prisma.messageSource.create).toHaveBeenCalledTimes(1);
-      expect(prisma.messageSource.create).toHaveBeenCalledWith({
-        data: {
-          messageId: 'msg-ai',
-          documentChunkId: 'chunk-2',
-          relevanceScore: 0.78,
-        },
+      expect(prisma.messageSource.createMany).toHaveBeenCalledTimes(1);
+      expect(prisma.messageSource.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            messageId: 'msg-ai',
+            documentChunkId: 'chunk-2',
+            relevanceScore: 0.78,
+          },
+        ],
       });
     });
 
@@ -461,7 +480,149 @@ describe('ConversationsService', () => {
           }),
         }),
       );
-      expect(prisma.messageSource.create).not.toHaveBeenCalled();
+      expect(prisma.messageSource.createMany).not.toHaveBeenCalled();
+    });
+
+    it('should reject whitespace-only message content with BadRequestException', async () => {
+      await expect(
+        service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+          content: '   \n\t  ',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(prisma.conversation.findUnique).not.toHaveBeenCalled();
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject whitespace-only CreateMessageDto payloads in ValidationPipe', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        transform: true,
+      });
+
+      await expect(
+        pipe.transform(
+          { content: '   ' },
+          { type: 'body', metatype: CreateMessageDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should reopen a RESOLVED conversation to ACTIVE on customer follow-up', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        ...mockConversation,
+        status: ConversationStatus.RESOLVED,
+        tickets: [],
+      });
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-followup' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Can you help with another question?',
+      });
+
+      expect(prisma.conversation.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: mockConversation.id },
+          data: expect.objectContaining({
+            status: ConversationStatus.ACTIVE,
+          }),
+        }),
+      );
+      expect(realtimeService.emitConversationUpdate).toHaveBeenCalledWith(
+        mockConversation.id,
+        expect.objectContaining({
+          status: ConversationStatus.ACTIVE,
+          reason: 'ai_reply',
+        }),
+      );
+    });
+
+    it('should emit agent_reply reason without calling AI when AGENT posts a message', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-agent' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+
+      await service.addMessage(mockConversation.id, 'agent-1', Role.AGENT, {
+        content: 'Hello Alice, I am reviewing your order now.',
+      });
+
+      expect(aiService.generateResponse).not.toHaveBeenCalled();
+      expect(realtimeService.emitConversationUpdate).toHaveBeenCalledWith(
+        mockConversation.id,
+        { reason: 'agent_reply' },
+      );
+    });
+
+    it('should emit escalated reason when insufficient KB evidence triggers escalation', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock).mockResolvedValue({ id: 'msg-cust' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([]);
+      (knowledgeService.searchSimilarChunks as jest.Mock).mockResolvedValueOnce([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Do you cover Martian asteroid damage?',
+      });
+
+      expect(realtimeService.emitConversationUpdate).toHaveBeenCalledWith(
+        mockConversation.id,
+        {
+          status: ConversationStatus.WAITING_AGENT,
+          reason: 'escalated',
+        },
+      );
+    });
+
+    it('should fetch recent 6 non-SYSTEM messages descending and reverse chronologically for AI', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue(mockConversation);
+      (prisma.message.create as jest.Mock)
+        .mockResolvedValueOnce({ id: 'msg-current' })
+        .mockResolvedValueOnce({ id: 'msg-ai' });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+      (prisma.message.findMany as jest.Mock)
+        .mockResolvedValueOnce([
+          { sender: MessageSender.AI, content: 'Newest AI answer' },
+          { sender: MessageSender.CUSTOMER, content: 'Older customer question' },
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.addMessage(mockConversation.id, mockCustomer.id, Role.CUSTOMER, {
+        content: 'Follow-up question?',
+      });
+
+      expect(aiService.generateResponse).toHaveBeenCalledWith(
+        'Follow-up question?',
+        [
+          { role: 'customer', content: 'Older customer question' },
+          { role: 'assistant', content: 'Newest AI answer' },
+        ],
+        expect.any(String),
+      );
+    });
+  });
+
+  describe('createConversation', () => {
+    it('should return created conversation without redundant findUnique when initialMessage is omitted', async () => {
+      (prisma.conversation.create as jest.Mock).mockResolvedValue({
+        id: 'conv-new',
+        customerId: mockCustomer.id,
+        status: ConversationStatus.ACTIVE,
+        customer: mockCustomer,
+      });
+
+      const result = await service.createConversation(mockCustomer.id);
+
+      expect(prisma.conversation.findUnique).not.toHaveBeenCalled();
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'conv-new',
+          messages: [],
+          tickets: [],
+        }),
+      );
     });
   });
 });
