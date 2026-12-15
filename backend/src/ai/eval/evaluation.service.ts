@@ -4,7 +4,10 @@ import {
   GOLDEN_EVALUATION_DATASET,
   EvaluationTestCase,
 } from './evaluation-dataset';
-import { SupportIntent } from '../interfaces/ai-provider.interface';
+import {
+  IntentClassificationResult,
+  SupportIntent,
+} from '../interfaces/ai-provider.interface';
 
 export interface TestCaseResult {
   id: string;
@@ -67,8 +70,36 @@ export class EvaluationService {
     let totalLatency = 0;
 
     const categoryStats: Record<string, { total: number; passed: number }> = {};
+    const concurrency = 4;
+    const rawRuns: Array<{
+      classification: IntentClassificationResult;
+      caseLatency: number;
+    }> = new Array(dataset.length);
 
-    for (const testCase of dataset) {
+    let cursor = 0;
+    const runWorker = async () => {
+      while (cursor < dataset.length) {
+        const idx = cursor++;
+        const testCase = dataset[idx];
+        const caseStart = Date.now();
+        const classification = await this.aiService.classifyIntent(testCase.query);
+        rawRuns[idx] = {
+          classification,
+          caseLatency: Date.now() - caseStart,
+        };
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, dataset.length) }, () =>
+        runWorker(),
+      ),
+    );
+
+    for (let i = 0; i < dataset.length; i++) {
+      const testCase = dataset[i];
+      const { classification, caseLatency } = rawRuns[i];
+
       if (!categoryStats[testCase.category]) {
         categoryStats[testCase.category] = { total: 0, passed: 0 };
       }
@@ -78,9 +109,6 @@ export class EvaluationService {
         expectedEscalationCount++;
       }
 
-      const caseStart = Date.now();
-      const classification = await this.aiService.classifyIntent(testCase.query);
-      const caseLatency = Date.now() - caseStart;
       totalLatency += caseLatency;
 
       // Evaluation criteria:

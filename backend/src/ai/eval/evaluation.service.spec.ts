@@ -122,7 +122,7 @@ describe('EvaluationService', () => {
     const realEval = realModule.get<EvaluationService>(EvaluationService);
     const report = await realEval.runEvaluation();
 
-    expect(report.summary.overallAccuracyPercentage).toBeGreaterThanOrEqual(95);
+    expect(report.summary.overallAccuracyPercentage).toBe(100);
     expect(report.summary.escalationRecallPercentage).toBe(100);
 
     for (const id of ['tc-26', 'tc-27', 'tc-28']) {

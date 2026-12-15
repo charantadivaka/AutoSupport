@@ -44,9 +44,12 @@ export class AiService {
     this.retryAttempts = Number(this.configService.get('LLM_RETRY_ATTEMPTS') || 2);
   }
 
-  private callProvider<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  private callProvider<T>(
+    label: string,
+    fn: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
     return retryTransient(
-      () => withTimeout(fn(), this.timeoutMs, label),
+      () => withTimeout((signal) => fn(signal), this.timeoutMs, label),
       {
         attempts: Math.max(1, this.retryAttempts),
         delayMs: 400,
@@ -65,8 +68,8 @@ export class AiService {
   ): Promise<IntentClassificationResult> {
     try {
       if (this.primaryProvider.isAvailable()) {
-        return await this.callProvider('classifyIntent', () =>
-          this.primaryProvider.classifyIntent(message, history),
+        return await this.callProvider('classifyIntent', (signal) =>
+          this.primaryProvider.classifyIntent(message, history, { signal }),
         );
       }
     } catch (err: any) {
@@ -97,11 +100,12 @@ export class AiService {
     }
 
     try {
-      return await this.callProvider('generateResponse', () =>
+      return await this.callProvider('generateResponse', (signal) =>
         this.primaryProvider.generateResponse(
           userMessage,
           history,
           retrievedContext,
+          { signal },
         ),
       );
     } catch (err: any) {
@@ -117,8 +121,8 @@ export class AiService {
   ): Promise<ConversationSynopsis> {
     try {
       if (this.primaryProvider.isAvailable() && this.primaryProvider.generateSynopsis) {
-        return await this.callProvider('generateSynopsis', () =>
-          this.primaryProvider.generateSynopsis!(messages),
+        return await this.callProvider('generateSynopsis', (signal) =>
+          this.primaryProvider.generateSynopsis!(messages, { signal }),
         );
       }
     } catch (err: any) {

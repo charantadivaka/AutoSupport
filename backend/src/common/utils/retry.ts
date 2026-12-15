@@ -12,6 +12,15 @@ export class TimeoutError extends Error {
 }
 
 export function isTransientError(error: unknown): boolean {
+  if (error instanceof TimeoutError) {
+    return true;
+  }
+
+  const name = (error as { name?: string })?.name;
+  if (name === 'AbortError' || name === 'TimeoutError') {
+    return true;
+  }
+
   const status =
     (error as { status?: number; statusCode?: number })?.status ||
     (error as { statusCode?: number })?.statusCode;
@@ -25,6 +34,8 @@ export function isTransientError(error: unknown): boolean {
 
   return (
     message.includes('timeout') ||
+    message.includes('timed out') ||
+    message.includes('aborted') ||
     message.includes('econnreset') ||
     message.includes('econnrefused') ||
     message.includes('429') ||
@@ -36,14 +47,21 @@ export function isTransientError(error: unknown): boolean {
 }
 
 export async function withTimeout<T>(
-  promise: Promise<T>,
+  work: Promise<T> | ((signal: AbortSignal) => Promise<T>),
   ms: number,
   label: string,
 ): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TimeoutError(label, ms)), ms);
+    timer = setTimeout(() => {
+      const err = new TimeoutError(label, ms);
+      controller.abort(err);
+      reject(err);
+    }, ms);
   });
+
+  const promise = typeof work === 'function' ? work(controller.signal) : work;
 
   try {
     return await Promise.race([promise, timeout]);

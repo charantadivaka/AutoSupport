@@ -40,6 +40,25 @@ describe('retry utilities', () => {
         ),
       ).rejects.toBeInstanceOf(TimeoutError);
     });
+
+    it('aborts the provided AbortSignal when callback work times out', async () => {
+      let aborted = false;
+      await expect(
+        withTimeout(
+          (signal) =>
+            new Promise((resolve) => {
+              signal.addEventListener('abort', () => {
+                aborted = true;
+              });
+              setTimeout(() => resolve('late'), 80);
+            }),
+          10,
+          'abortable-call',
+        ),
+      ).rejects.toBeInstanceOf(TimeoutError);
+      expect(aborted).toBe(true);
+      expect(isTransientError(new TimeoutError('abortable-call', 10))).toBe(true);
+    });
   });
 
   describe('retryTransient', () => {

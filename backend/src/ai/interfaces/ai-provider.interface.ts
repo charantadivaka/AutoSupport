@@ -43,19 +43,26 @@ export interface ConversationSynopsis {
   suggestedAction: string;
 }
 
+export interface AiCallOptions {
+  signal?: AbortSignal;
+}
+
 export interface AiProvider {
   readonly name: string;
   isAvailable(): boolean;
   classifyIntent(
     message: string,
     history?: ChatMessageContext[],
+    options?: AiCallOptions,
   ): Promise<IntentClassificationResult>;
   generateResponse(
     userMessage: string,
     history?: ChatMessageContext[],
     retrievedContext?: string,
+    options?: AiCallOptions,
   ): Promise<LlmResponse>;
   generateSynopsis?(
     messages: ChatMessageContext[],
+    options?: AiCallOptions,
   ): Promise<ConversationSynopsis>;
 }

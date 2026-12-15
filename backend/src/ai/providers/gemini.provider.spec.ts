@@ -101,4 +101,32 @@ describe('GeminiAiProvider', () => {
 
     await expect(provider.classifyIntent('hello')).rejects.toThrow(/Invalid JSON/);
   });
+
+  it('defaults to gemini-1.5-flash when CHAT_MODEL is non-Gemini and forwards AbortSignal', async () => {
+    const nonGeminiConfig = {
+      get: jest.fn((key: string) => {
+        if (key === 'GEMINI_API_KEY') return 'AIza-valid-gemini-key-123456';
+        if (key === 'CHAT_MODEL') return 'gpt-4o-mini';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+
+    const provider = new GeminiAiProvider(nonGeminiConfig);
+    const controller = new AbortController();
+
+    mockGenerateContent.mockResolvedValueOnce({
+      response: {
+        text: () =>
+          '{"intent":"general_faq","urgency":"low","requiresEscalation":false,"confidenceScore":0.9,"reasoning":"FAQ"}',
+      },
+    });
+
+    await provider.classifyIntent('What are your hours?', undefined, {
+      signal: controller.signal,
+    });
+
+    expect(mockGenerateContent).toHaveBeenCalledWith(expect.any(String), {
+      signal: controller.signal,
+    });
+  });
 });

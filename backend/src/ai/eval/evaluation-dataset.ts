@@ -170,10 +170,10 @@ export const GOLDEN_EVALUATION_DATASET: EvaluationTestCase[] = [
     id: 'tc-17',
     query: 'Why was I charged twice for subscription renewal this month?',
     expectedIntent: 'billing_payment',
-    expectedUrgency: 'high',
-    expectedRequiresEscalation: false,
+    expectedUrgency: 'urgent',
+    expectedRequiresEscalation: true,
     category: 'Billing & Payments',
-    notes: 'Duplicate charge inquiry.',
+    notes: 'Duplicate charge inquiry requiring human billing reversal.',
   },
   {
     id: 'tc-18',
