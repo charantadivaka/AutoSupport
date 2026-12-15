@@ -91,6 +91,22 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.isReady() ? this.client : null;
   }
 
+  createSubscriberClient(): Redis | null {
+    if (!this.client) {
+      return null;
+    }
+
+    const subscriber = this.client.duplicate({
+      lazyConnect: true,
+      maxRetriesPerRequest: null,
+      enableOfflineQueue: true,
+    });
+    subscriber.on('error', (err) => {
+      this.logger.warn(`Redis subscriber error: ${err.message}`);
+    });
+    return subscriber;
+  }
+
   async ping(): Promise<RedisHealthStatus> {
     if (!this.redisUrl || !this.client) {
       return {

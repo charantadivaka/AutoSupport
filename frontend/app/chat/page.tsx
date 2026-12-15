@@ -26,6 +26,7 @@ import {
   PaginationMeta,
   conversationsApi,
   realtimeApi,
+  subscribeRealtimeStream,
   ticketsApi,
 } from "../../lib/api";
 
@@ -198,21 +199,20 @@ export default function ChatPage() {
         });
     };
 
-    let eventSource: EventSource | null = null;
-    if (typeof EventSource !== "undefined") {
-      eventSource = new EventSource(realtimeApi.conversationStreamUrl(activeConversationId), {
-        withCredentials: true,
-      });
-      eventSource.addEventListener("conversation.updated", refreshThread);
-    }
+    const unsubscribeStream = subscribeRealtimeStream({
+      url: realtimeApi.conversationStreamUrl(activeConversationId),
+      events: {
+        "conversation.updated": refreshThread,
+      },
+      onReconnected: refreshThread,
+    });
 
     // Fallback safety poll in case cross-origin SSE cookies are unavailable
     const interval = setInterval(refreshThread, 15000);
 
     return () => {
       cancelled = true;
-      eventSource?.removeEventListener("conversation.updated", refreshThread);
-      eventSource?.close();
+      unsubscribeStream();
       clearInterval(interval);
     };
   }, [isAuthenticated, activeConversationId, activeConversationStatus]);

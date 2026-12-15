@@ -509,9 +509,110 @@ export const analyticsApi = {
   getOverview: () => apiFetch<AnalyticsOverview>("/analytics/overview"),
 };
 
+export interface RealtimeStreamOptions {
+  url: string;
+  events: Record<string, (event: MessageEvent<string>) => void>;
+  onReconnected?: () => void;
+}
+
+export function subscribeRealtimeStream(options: RealtimeStreamOptions): () => void {
+  if (typeof EventSource === "undefined") {
+    return () => undefined;
+  }
+
+  let closed = false;
+  let currentSource: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryCount = 0;
+  let hasConnectedBefore = false;
+
+  const cleanupSource = () => {
+    if (!currentSource) {
+      return;
+    }
+    for (const [eventName, handler] of Object.entries(options.events)) {
+      currentSource.removeEventListener(eventName, handler as EventListener);
+    }
+    currentSource.onopen = null;
+    currentSource.onerror = null;
+    currentSource.close();
+    currentSource = null;
+  };
+
+  const scheduleReconnect = async () => {
+    if (closed || reconnectTimer) {
+      return;
+    }
+    cleanupSource();
+
+    const refreshed = await performSingleFlightRefresh();
+    if (closed) {
+      return;
+    }
+
+    if (!refreshed && retryCount >= 3) {
+      onUnauthorizedCallback?.();
+      return;
+    }
+
+    const delayMs = refreshed
+      ? Math.min(1000 * Math.pow(2, retryCount), 15000)
+      : Math.min(2000 * Math.pow(2, retryCount), 30000);
+    retryCount += 1;
+
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed) {
+        connect();
+      }
+    }, delayMs);
+  };
+
+  const connect = () => {
+    if (closed) {
+      return;
+    }
+    cleanupSource();
+
+    const source = new EventSource(options.url, { withCredentials: true });
+    currentSource = source;
+
+    for (const [eventName, handler] of Object.entries(options.events)) {
+      source.addEventListener(eventName, handler as EventListener);
+    }
+
+    source.onopen = () => {
+      const isReconnect = hasConnectedBefore;
+      hasConnectedBefore = true;
+      retryCount = 0;
+      if (isReconnect) {
+        options.onReconnected?.();
+      }
+    };
+
+    source.onerror = () => {
+      if (closed) {
+        return;
+      }
+      void scheduleReconnect();
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    cleanupSource();
+  };
+}
+
 export const realtimeApi = {
   conversationStreamUrl: (conversationId: string) =>
-    `${API_BASE}/realtime/conversations/${conversationId}/stream`,
+    `${API_BASE}/realtime/conversations/${encodeURIComponent(conversationId)}/stream`,
   ticketsStreamUrl: () => `${API_BASE}/realtime/tickets/stream`,
 };
 

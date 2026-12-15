@@ -16,7 +16,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
-import { PaginationMeta, Ticket, realtimeApi, ticketsApi } from "../../lib/api";
+import { PaginationMeta, Ticket, realtimeApi, subscribeRealtimeStream, ticketsApi } from "../../lib/api";
 
 function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "An unexpected error occurred";
@@ -123,20 +123,8 @@ export default function AgentInboxPage() {
     }
 
     let cancelled = false;
-    const eventSource = new EventSource(realtimeApi.ticketsStreamUrl(), {
-      withCredentials: true,
-    });
 
-    const handleTicketEvent = (event: MessageEvent<string>) => {
-      if (cancelled) return;
-      let eventTicketId: string | undefined;
-      try {
-        const parsed = JSON.parse(event.data) as { ticketId?: string };
-        eventTicketId = parsed.ticketId;
-      } catch {
-        eventTicketId = undefined;
-      }
-
+    const refreshTicketFeed = (eventTicketId?: string) => {
       ticketsApi
         .getAll(statusFilter || undefined, undefined, ticketPage)
         .then(async (res) => {
@@ -157,14 +145,30 @@ export default function AgentInboxPage() {
         });
     };
 
-    eventSource.addEventListener("ticket.created", handleTicketEvent);
-    eventSource.addEventListener("ticket.updated", handleTicketEvent);
+    const handleTicketEvent = (event: MessageEvent<string>) => {
+      if (cancelled) return;
+      let eventTicketId: string | undefined;
+      try {
+        const parsed = JSON.parse(event.data) as { ticketId?: string };
+        eventTicketId = parsed.ticketId;
+      } catch {
+        eventTicketId = undefined;
+      }
+      refreshTicketFeed(eventTicketId);
+    };
+
+    const unsubscribeStream = subscribeRealtimeStream({
+      url: realtimeApi.ticketsStreamUrl(),
+      events: {
+        "ticket.created": handleTicketEvent,
+        "ticket.updated": handleTicketEvent,
+      },
+      onReconnected: () => refreshTicketFeed(),
+    });
 
     return () => {
       cancelled = true;
-      eventSource.removeEventListener("ticket.created", handleTicketEvent);
-      eventSource.removeEventListener("ticket.updated", handleTicketEvent);
-      eventSource.close();
+      unsubscribeStream();
     };
   }, [isAuthenticated, user?.role, statusFilter, ticketPage, applySelectedTicket]);
 
