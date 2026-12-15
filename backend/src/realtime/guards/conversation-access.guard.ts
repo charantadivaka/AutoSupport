@@ -1,5 +1,11 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+} from '@nestjs/common';
 import { Role } from '@prisma/client';
+import { isUUID } from 'class-validator';
 import { ConversationsService } from '../../conversations/conversations.service';
 
 @Injectable()
@@ -16,6 +22,10 @@ export class ConversationAccessGuard implements CanActivate {
     const user = req.user;
     if (!conversationId || !user) {
       return false;
+    }
+
+    if (!isUUID(conversationId)) {
+      throw new BadRequestException('Validation failed (uuid is expected)');
     }
 
     await this.conversationsService.findOne(conversationId, user.id, user.role);

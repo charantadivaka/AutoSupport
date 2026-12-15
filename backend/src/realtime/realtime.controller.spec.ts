@@ -1,4 +1,4 @@
-import { ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Role } from '@prisma/client';
 import { ConversationsService } from '../conversations/conversations.service';
@@ -35,12 +35,26 @@ describe('RealtimeController & ConversationAccessGuard', () => {
     realtimeService.onModuleDestroy();
   });
 
+  it('rejects invalid UUID params with 400 BadRequestException before querying Prisma', async () => {
+    const ctx = {
+      switchToHttp: () => ({
+        getRequest: () => ({
+          params: { id: 'not-a-uuid' },
+          user: { id: 'cust-a', role: Role.CUSTOMER },
+        }),
+      }),
+    } as unknown as ExecutionContext;
+
+    await expect(guard.canActivate(ctx)).rejects.toThrow(BadRequestException);
+    expect(conversationsService.findOne).not.toHaveBeenCalled();
+  });
+
   it('rejects another customer in ConversationAccessGuard before opening SSE stream', async () => {
     conversationsService.findOne.mockRejectedValueOnce(new ForbiddenException('Access denied'));
     const ctx = {
       switchToHttp: () => ({
         getRequest: () => ({
-          params: { id: 'conv-1' },
+          params: { id: '00000000-0000-4000-8000-000000000001' },
           user: { id: 'cust-b', role: Role.CUSTOMER },
         }),
       }),
