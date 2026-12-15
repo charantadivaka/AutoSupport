@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 
 export class ClassifyQueryDto {
   @ApiProperty({
@@ -8,14 +8,6 @@ export class ClassifyQueryDto {
   })
   @IsString()
   @IsNotEmpty({ message: 'Message is required' })
+  @MaxLength(4000, { message: 'Message cannot exceed 4000 characters' })
   message: string;
-
-  @ApiProperty({
-    example: 'conv-123e4567',
-    description: 'Optional conversation ID to load conversation context',
-    required: false,
-  })
-  @IsOptional()
-  @IsString()
-  conversationId?: string;
 }

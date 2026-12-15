@@ -80,30 +80,37 @@ async function bootstrap() {
   // Global exception filter for clean error responses
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // Swagger OpenAPI documentation
-  const config = new DocumentBuilder()
-    .setTitle('AI Customer Support Automation Platform API')
-    .setDescription(
-      'Production-grade REST API powering AI-driven RAG support, human escalation tickets, knowledge base ingestion, and analytics.',
-    )
-    .setVersion('1.0')
-    .addTag('Health', 'System and database health monitoring')
-    .addTag('Auth', 'Authentication, session management, and RBAC')
-    .addTag('Conversations', 'Customer chat conversations')
-    .addTag('Tickets', 'Human agent escalation tickets')
-    .addTag('Knowledge', 'Knowledge base documents and semantic vectors')
-    .addTag('Analytics', 'Platform metrics and feedback')
-    .addBearerAuth()
-    .addCookieAuth('jwt_token')
-    .build();
+  const isSwaggerEnabled =
+    process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true';
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
+  if (isSwaggerEnabled) {
+    // Swagger OpenAPI documentation (disabled by default in production)
+    const config = new DocumentBuilder()
+      .setTitle('AI Customer Support Automation Platform API')
+      .setDescription(
+        'Production-grade REST API powering AI-driven RAG support, human escalation tickets, knowledge base ingestion, and analytics.',
+      )
+      .setVersion('1.0')
+      .addTag('Health', 'System and database health monitoring')
+      .addTag('Auth', 'Authentication, session management, and RBAC')
+      .addTag('Conversations', 'Customer chat conversations')
+      .addTag('Tickets', 'Human agent escalation tickets')
+      .addTag('Knowledge', 'Knowledge base documents and semantic vectors')
+      .addTag('Analytics', 'Platform metrics and feedback')
+      .addBearerAuth()
+      .addCookieAuth('jwt_token')
+      .build();
+
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   const port = process.env.PORT || 4000;
   await app.listen(port);
   logger.log(`Backend server running on http://localhost:${port}`);
-  logger.log(`Swagger OpenAPI documentation at http://localhost:${port}/api/docs`);
+  if (isSwaggerEnabled) {
+    logger.log(`Swagger OpenAPI documentation at http://localhost:${port}/api/docs`);
+  }
   logger.log(`Health check available at http://localhost:${port}/api/health`);
 }
 

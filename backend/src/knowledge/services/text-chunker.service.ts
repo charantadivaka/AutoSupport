@@ -8,7 +8,6 @@ export interface TextChunk {
   metadata: {
     characterCount: number;
     tokenEstimate: number;
-    sectionHeading?: string;
   };
 }
 

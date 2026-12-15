@@ -44,9 +44,13 @@ export default function LoginPage() {
     }
   };
 
-  // Bug #9 fix: removed unused `role` parameter — quickFill only pre-fills email/password.
-  // Note: these demo credentials must exist in the database (registered via /register) to work.
+  const showDemoPersonas =
+    process.env.NODE_ENV !== "production" ||
+    process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN === "true";
+
+  // Note: demo personas require seeded accounts (e.g. via `npm run prisma:seed`)
   const quickFill = (email: string) => {
+    if (!showDemoPersonas) return;
     setValue("email", email);
     setValue("password", "password123");
     setServerError(null);
@@ -125,36 +129,39 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {/* Quick Fill Demo Credentials */}
-          <div className="mt-6 pt-6 border-t border-slate-800">
-            <div className="flex items-center gap-1.5 text-xs text-slate-400 mb-2">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Demo Quick-Fill Personas:</span>
+          {/* Quick Fill Demo Credentials (hidden in production unless explicitly enabled) */}
+          {(process.env.NODE_ENV !== "production" ||
+            process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN === "true") && (
+            <div className="mt-6 pt-6 border-t border-slate-800">
+              <div className="flex items-center gap-1.5 text-xs text-slate-400 mb-2">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Demo Quick-Fill Personas:</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => quickFill("customer@example.com")}
+                  className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-indigo-500 transition-colors text-center"
+                >
+                  Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickFill("agent@example.com")}
+                  className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-purple-500 transition-colors text-center"
+                >
+                  Support Agent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => quickFill("admin@example.com")}
+                  className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-pink-500 transition-colors text-center"
+                >
+                  Admin
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => quickFill("customer@example.com")}
-                className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-indigo-500 transition-colors text-center"
-              >
-                Customer
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill("agent@example.com")}
-                className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-purple-500 transition-colors text-center"
-              >
-                Support Agent
-              </button>
-              <button
-                type="button"
-                onClick={() => quickFill("admin@example.com")}
-                className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 hover:border-pink-500 transition-colors text-center"
-              >
-                Admin
-              </button>
-            </div>
-          </div>
+          )}
 
           <div className="mt-6 text-center text-xs text-slate-400">
             Don&apos;t have an account yet?{" "}

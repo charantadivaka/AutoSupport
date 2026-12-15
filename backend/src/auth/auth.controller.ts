@@ -8,6 +8,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  NotFoundException,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -44,14 +45,18 @@ export class AuthController {
     @Optional() private readonly configService?: ConfigService,
   ) {}
 
+  private isProductionRuntime(): boolean {
+    const nodeEnv = this.configService
+      ? this.configService.get<string>('NODE_ENV')
+      : process.env.NODE_ENV;
+    return nodeEnv === 'production';
+  }
+
   private resolveCookieSecurity(): {
     secure: boolean;
     sameSite: 'strict' | 'lax' | 'none';
   } {
-    const nodeEnv = this.configService
-      ? this.configService.get<string>('NODE_ENV')
-      : process.env.NODE_ENV;
-    const isProduction = nodeEnv === 'production';
+    const isProduction = this.isProductionRuntime();
 
     const configuredSameSite = this.configService
       ? this.configService.get<string>('COOKIE_SAME_SITE')
@@ -248,6 +253,9 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Admin access granted' })
   @ApiResponse({ status: 403, description: 'Forbidden: Insufficient role permissions' })
   adminOnlyCheck(@CurrentUser() user: UserPayloadDto) {
+    if (this.isProductionRuntime()) {
+      throw new NotFoundException();
+    }
     return {
       message: 'Access granted to Administrator resource',
       user,
@@ -262,6 +270,9 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Agent/Admin access granted' })
   @ApiResponse({ status: 403, description: 'Forbidden: Insufficient role permissions' })
   agentOnlyCheck(@CurrentUser() user: UserPayloadDto) {
+    if (this.isProductionRuntime()) {
+      throw new NotFoundException();
+    }
     return {
       message: 'Access granted to Support Agent resource',
       user,
