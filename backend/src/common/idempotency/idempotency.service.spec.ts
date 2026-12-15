@@ -1,3 +1,7 @@
+import { ExecutionContext, UnprocessableEntityException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { lastValueFrom, of } from 'rxjs';
+import { IdempotencyInterceptor } from './idempotency.interceptor';
 import { IdempotencyService } from './idempotency.service';
 import { RedisService } from '../redis/redis.service';
 
@@ -29,14 +33,23 @@ describe('IdempotencyService', () => {
     jest.useRealTimers();
   });
 
-  it('prevents concurrent duplicate locks in memory and allows retry after release', async () => {
-    expect(await service.acquireLock('req-1', 5000)).toBe(true);
-    expect(await service.acquireLock('req-1', 5000)).toBe(false);
-    await service.releaseLock('req-1');
-    expect(await service.acquireLock('req-1', 5000)).toBe(true);
+  it('prevents concurrent duplicate locks in memory and rejects mismatched release tokens', async () => {
+    const token = await service.acquireLock('req-1', 5000);
+    expect(typeof token).toBe('string');
+    expect(token).toBeTruthy();
+
+    expect(await service.acquireLock('req-1', 5000)).toBeNull();
+
+    // Wrong owner token must not release active lock
+    await service.releaseLock('req-1', 'wrong-token');
+    expect(await service.acquireLock('req-1', 5000)).toBeNull();
+
+    // Matching owner token releases lock
+    await service.releaseLock('req-1', token!);
+    expect(await service.acquireLock('req-1', 5000)).toBeTruthy();
   });
 
-  it('uses Redis SET NX EX and GET/SET EX when Redis is connected', async () => {
+  it('uses Redis SET NX EX, GET/SET EX, and owner-checked Lua unlock when Redis is connected', async () => {
     const store = new Map<string, string>();
     const mockClient = {
       get: jest.fn(async (k: string) => store.get(k) ?? null),
@@ -47,9 +60,12 @@ describe('IdempotencyService', () => {
         store.set(k, v);
         return 'OK';
       }),
-      del: jest.fn(async (k: string) => {
-        store.delete(k);
-        return 1;
+      eval: jest.fn(async (_script: string, _numKeys: number, key: string, token: string) => {
+        if (store.get(key) === token) {
+          store.delete(key);
+          return 1;
+        }
+        return 0;
       }),
     };
     const mockRedisService = {
@@ -57,9 +73,16 @@ describe('IdempotencyService', () => {
     } as unknown as RedisService;
 
     const redisBacked = new IdempotencyService(mockRedisService);
-    expect(await redisBacked.acquireLock('key-1', 10_000)).toBe(true);
-    expect(await redisBacked.acquireLock('key-1', 10_000)).toBe(false);
-    expect(mockClient.set).toHaveBeenCalledWith('idemp:lock:key-1', '1', 'EX', 10, 'NX');
+    const lockToken = await redisBacked.acquireLock('key-1', 10_000);
+    expect(lockToken).toBeTruthy();
+    expect(await redisBacked.acquireLock('key-1', 10_000)).toBeNull();
+    expect(mockClient.set).toHaveBeenCalledWith(
+      'idemp:lock:key-1',
+      lockToken,
+      'EX',
+      10,
+      'NX',
+    );
 
     await redisBacked.setAsync('key-1', { ticketId: 't-123' }, 60_000);
     expect(mockClient.set).toHaveBeenCalledWith(
@@ -70,8 +93,76 @@ describe('IdempotencyService', () => {
     );
     expect(await redisBacked.getAsync('key-1')).toEqual({ ticketId: 't-123' });
 
-    await redisBacked.releaseLock('key-1');
-    expect(await redisBacked.acquireLock('key-1', 10_000)).toBe(true);
+    // Stale/wrong token must keep lock intact
+    await redisBacked.releaseLock('key-1', 'stale-token');
+    expect(await redisBacked.acquireLock('key-1', 10_000)).toBeNull();
+
+    await redisBacked.releaseLock('key-1', lockToken!);
+    expect(mockClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining('redis.call("GET", KEYS[1]) == ARGV[1]'),
+      1,
+      'idemp:lock:key-1',
+      lockToken,
+    );
+    expect(await redisBacked.acquireLock('key-1', 10_000)).toBeTruthy();
     redisBacked.onModuleDestroy();
+  });
+
+  describe('IdempotencyInterceptor', () => {
+    const createMockContext = (body: Record<string, unknown>, idempKey = 'idem-123') => {
+      const headers: Record<string, string> = {};
+      const req = {
+        method: 'POST',
+        originalUrl: '/api/tickets',
+        url: '/api/tickets',
+        user: { id: 'cust-1' },
+        headers: { 'idempotency-key': idempKey },
+        body,
+      };
+      const res = {
+        setHeader: jest.fn((name: string, val: string) => {
+          headers[name] = val;
+        }),
+      };
+      const ctx = {
+        getHandler: () => (() => undefined),
+        switchToHttp: () => ({
+          getRequest: () => req,
+          getResponse: () => res,
+        }),
+      } as unknown as ExecutionContext;
+      return { ctx, res, headers };
+    };
+
+    it('replays cached responses for equivalent bodies regardless of key order and rejects payload mismatches', async () => {
+      const reflector = { get: jest.fn().mockReturnValue(true) } as unknown as Reflector;
+      const interceptor = new IdempotencyInterceptor(service, reflector);
+
+      const first = createMockContext({ subject: 'Broken', priority: 'HIGH' });
+      const firstResult = await lastValueFrom(
+        interceptor.intercept(first.ctx, { handle: () => of({ id: 'ticket-1' }) }),
+      );
+      expect(firstResult).toEqual({ id: 'ticket-1' });
+
+      // Same semantic body, reversed keys -> valid replay
+      const replay = createMockContext({ priority: 'HIGH', subject: 'Broken' });
+      const replayResult = await lastValueFrom(
+        interceptor.intercept(replay.ctx, {
+          handle: () => {
+            throw new Error('Should not re-execute handler');
+          },
+        }),
+      );
+      expect(replayResult).toEqual({ id: 'ticket-1' });
+      expect(replay.headers['X-Idempotency-Replayed']).toBe('true');
+
+      // Different payload with same Idempotency-Key -> 422 UnprocessableEntityException
+      const mismatch = createMockContext({ subject: 'Different', priority: 'LOW' });
+      await expect(
+        lastValueFrom(
+          interceptor.intercept(mismatch.ctx, { handle: () => of({ id: 'ticket-2' }) }),
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
   });
 });

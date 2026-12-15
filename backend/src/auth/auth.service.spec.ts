@@ -13,6 +13,7 @@ import { PasswordService } from './password.service';
 import { TokenRevocationService } from './token-revocation.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto } from './dto/register.dto';
+import { LoginDto } from './dto/login.dto';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -305,6 +306,70 @@ describe('AuthService', () => {
       await expect(realService.refreshSession(session.refreshToken)).rejects.toThrow(
         UnauthorizedException,
       );
+    });
+  });
+
+  describe('Auth DTO bounds validation', () => {
+    const pipe = new ValidationPipe({
+      whitelist: true,
+      transform: true,
+    });
+
+    it('rejects passwords over 72 characters and names over 100 characters on RegisterDto', async () => {
+      await expect(
+        pipe.transform(
+          {
+            name: 'Jane Doe',
+            email: 'jane@example.com',
+            password: 'a'.repeat(73),
+          },
+          { type: 'body', metatype: RegisterDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        pipe.transform(
+          {
+            name: 'J'.repeat(101),
+            email: 'jane@example.com',
+            password: 'StrongPassword123',
+          },
+          { type: 'body', metatype: RegisterDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        pipe.transform(
+          {
+            name: '   ',
+            email: 'jane@example.com',
+            password: 'StrongPassword123',
+          },
+          { type: 'body', metatype: RegisterDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects oversized email or password payloads on LoginDto', async () => {
+      await expect(
+        pipe.transform(
+          {
+            email: 'jane@example.com',
+            password: 'x'.repeat(73),
+          },
+          { type: 'body', metatype: LoginDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        pipe.transform(
+          {
+            email: `${'a'.repeat(250)}@b.com`,
+            password: 'password123',
+          },
+          { type: 'body', metatype: LoginDto },
+        ),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });
