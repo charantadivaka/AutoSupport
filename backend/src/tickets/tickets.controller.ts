@@ -82,6 +82,7 @@ export class TicketsController {
   }
 
   @Patch(':id')
+  @Roles(Role.AGENT, Role.ADMIN)
   @ApiOperation({ summary: 'Update ticket status, priority, or resolution notes (Agents/Admins)' })
   @ApiResponse({ status: 200, description: 'Ticket updated successfully' })
   @ApiResponse({ status: 403, description: 'Forbidden: Customers cannot edit tickets' })

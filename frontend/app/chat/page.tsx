@@ -62,9 +62,22 @@ export default function ChatPage() {
     setCsatComment("");
   };
 
+  const csatTargetTicket =
+    activeConversation?.tickets?.find((t) => t.status === "RESOLVED") ??
+    activeConversation?.tickets?.[0];
+  const hasRateableMessage = (activeConversation?.messages || []).some(
+    (m) => m.sender === "AI" || m.sender === "AGENT" || m.sender === "SYSTEM"
+  );
+  const canShowCsat =
+    Boolean(activeConversation) &&
+    Boolean(csatTargetTicket?.id) &&
+    hasRateableMessage &&
+    (activeConversation?.status === "RESOLVED" ||
+      csatTargetTicket?.status === "RESOLVED");
+
   const handleSubmitCsat = async (e: React.FormEvent) => {
     e.preventDefault();
-    const ticketId = activeConversation?.tickets?.[0]?.id;
+    const ticketId = csatTargetTicket?.id;
     if (!ticketId) return;
 
     setSubmittingCsat(true);
@@ -707,9 +720,7 @@ export default function ChatPage() {
             )}
 
             {/* Phase 6 Post-Resolution CSAT Rating Widget */}
-            {activeConversation &&
-              (activeConversation.status === "RESOLVED" ||
-                activeConversation.tickets?.[0]?.status === "RESOLVED") && (
+            {canShowCsat && (
                 <div className="p-4 rounded-2xl bg-slate-900/90 border border-purple-500/30 max-w-lg mx-auto text-center space-y-3 shadow-xl my-4">
                   <div className="flex items-center justify-center gap-1.5 text-purple-400 font-semibold text-xs">
                     <Sparkles className="w-4 h-4 text-purple-400 shrink-0" />

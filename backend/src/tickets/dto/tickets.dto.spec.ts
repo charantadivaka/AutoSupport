@@ -1,5 +1,6 @@
 import { BadRequestException, ValidationPipe } from '@nestjs/common';
 import { TicketPriority, TicketStatus } from '@prisma/client';
+import { CreateTicketDto } from './create-ticket.dto';
 import { ReplyTicketDto } from './reply-ticket.dto';
 import { ResolveTicketDto } from './resolve-ticket.dto';
 import { SubmitFeedbackDto } from './submit-feedback.dto';
@@ -59,5 +60,28 @@ describe('Tickets DTO validation', () => {
     await expect(
       pipe.transform({ resolutionNotes: '' }, { type: 'body', metatype: ResolveTicketDto }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('rejects whitespace-only or oversized CreateTicketDto fields and trims valid text', async () => {
+    await expect(
+      pipe.transform(
+        { subject: '   ', description: 'Valid description' },
+        { type: 'body', metatype: CreateTicketDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      pipe.transform(
+        { subject: 'x'.repeat(201), description: 'Valid description' },
+        { type: 'body', metatype: CreateTicketDto },
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    const valid = await pipe.transform(
+      { subject: '  Broken item  ', description: '  Arrived cracked  ' },
+      { type: 'body', metatype: CreateTicketDto },
+    );
+    expect(valid.subject).toBe('Broken item');
+    expect(valid.description).toBe('Arrived cracked');
   });
 });

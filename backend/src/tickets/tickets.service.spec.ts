@@ -5,7 +5,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Role, TicketPriority, TicketStatus } from '@prisma/client';
+import { Role, TicketPriority, TicketStatus, ConversationStatus, MessageSender } from '@prisma/client';
 import { TicketsService } from './tickets.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiService } from '../ai/ai.service';
@@ -45,7 +45,11 @@ describe('TicketsService', () => {
                 findMany: jest.fn(),
                 findUnique: jest.fn(),
                 update: jest.fn(),
+                updateMany: jest.fn(),
                 count: jest.fn().mockResolvedValue(1),
+              },
+              user: {
+                findUnique: jest.fn(),
               },
               conversation: {
                 findUnique: jest.fn(),
@@ -237,6 +241,77 @@ describe('TicketsService', () => {
 
       expect(result.id).toBe(mockTicket.id);
     });
+
+    it('should fetch latest 10 messages descending and reverse them chronologically for AI synopsis', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
+      (prisma.ticket.findFirst as jest.Mock).mockResolvedValue(null);
+      (prisma.message.findMany as jest.Mock).mockResolvedValue([
+        { sender: MessageSender.CUSTOMER, content: 'Newest escalation ask' },
+        { sender: MessageSender.AI, content: 'Earlier AI reply' },
+        { sender: MessageSender.CUSTOMER, content: 'Oldest greeting in window' },
+      ]);
+      (prisma.ticket.create as jest.Mock).mockResolvedValue(mockTicket);
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+
+      await service.createTicket(mockCustomer.id, {
+        conversationId: 'conv-123',
+        subject: 'Refund for order',
+        description: 'Item broken',
+      });
+
+      expect(prisma.message.findMany).toHaveBeenCalledWith({
+        where: { conversationId: 'conv-123' },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+      expect(aiService.generateSynopsis).toHaveBeenCalledWith([
+        { role: 'customer', content: 'Oldest greeting in window' },
+        { role: 'assistant', content: 'Earlier AI reply' },
+        { role: 'customer', content: 'Newest escalation ask' },
+      ]);
+    });
+
+    it('should include customer and assignedAgent relations on fast-path and P2002 idempotency hits', async () => {
+      (prisma.conversation.findUnique as jest.Mock).mockResolvedValue({
+        id: 'conv-123',
+        customerId: mockCustomer.id,
+      });
+      (prisma.ticket.findFirst as jest.Mock).mockResolvedValueOnce(mockTicket);
+
+      await service.createTicket(mockCustomer.id, {
+        conversationId: 'conv-123',
+        subject: 'Refund',
+        description: 'Help',
+      });
+
+      expect(prisma.ticket.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            customer: expect.any(Object),
+            assignedAgent: expect.any(Object),
+          }),
+        }),
+      );
+    });
+
+    it('should reject whitespace-only subject or description', async () => {
+      await expect(
+        service.createTicket(mockCustomer.id, {
+          subject: '   ',
+          description: 'Valid details',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createTicket(mockCustomer.id, {
+          subject: 'Valid subject',
+          description: '   ',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('updateTicket', () => {
@@ -272,33 +347,129 @@ describe('TicketsService', () => {
       );
       expect(result.status).toBe(TicketStatus.RESOLVED);
     });
+
+    it('should reject assignedAgentId if user does not exist or has CUSTOMER role', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue(mockTicket);
+      ((prisma as any).user.findUnique as jest.Mock).mockResolvedValueOnce(null);
+
+      await expect(
+        service.updateTicket(mockTicket.id, 'admin-1', Role.ADMIN, {
+          assignedAgentId: 'missing-agent-id',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      ((prisma as any).user.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'cust-1',
+        role: Role.CUSTOMER,
+      });
+
+      await expect(
+        service.updateTicket(mockTicket.id, 'admin-1', Role.ADMIN, {
+          assignedAgentId: 'cust-1',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.ticket.update).not.toHaveBeenCalled();
+    });
+
+    it('should clear resolvedAt and reopen linked conversation when reopening a resolved ticket', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        status: TicketStatus.RESOLVED,
+        resolvedAt: new Date(),
+      });
+      (prisma.ticket.update as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        status: TicketStatus.OPEN,
+        resolvedAt: null,
+      });
+      (prisma.conversation.update as jest.Mock).mockResolvedValue({});
+
+      const result = await service.updateTicket(mockTicket.id, 'agent-1', Role.AGENT, {
+        status: TicketStatus.OPEN,
+      });
+
+      expect(prisma.conversation.update).toHaveBeenCalledWith({
+        where: { id: mockTicket.conversationId },
+        data: { status: ConversationStatus.WAITING_AGENT },
+      });
+      expect(prisma.ticket.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: TicketStatus.OPEN,
+            resolvedAt: null,
+          }),
+        }),
+      );
+      expect(result.resolvedAt).toBeNull();
+    });
   });
 
   describe('claimTicket', () => {
-    it('should assign agent and set status to IN_PROGRESS', async () => {
-      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue(mockTicket);
-      (prisma.ticket.update as jest.Mock).mockResolvedValue({
-        ...mockTicket,
-        assignedAgentId: 'agent-1',
-        status: TicketStatus.IN_PROGRESS,
-      });
+    it('should atomically assign agent via updateMany and set status to IN_PROGRESS', async () => {
+      (prisma.ticket.findUnique as jest.Mock)
+        .mockResolvedValueOnce(mockTicket)
+        .mockResolvedValueOnce({
+          ...mockTicket,
+          assignedAgentId: 'agent-1',
+          status: TicketStatus.IN_PROGRESS,
+        });
+      (prisma.ticket.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
       (prisma.message.create as jest.Mock).mockResolvedValue({});
       (prisma.conversation.update as jest.Mock).mockResolvedValue({});
 
       const result = await service.claimTicket(mockTicket.id, 'agent-1');
 
-      expect(prisma.ticket.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            assignedAgentId: 'agent-1',
-            status: TicketStatus.IN_PROGRESS,
-          }),
-          include: expect.objectContaining({
-            conversation: expect.any(Object),
-          }),
-        }),
-      );
+      expect(prisma.ticket.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: mockTicket.id,
+          status: { not: TicketStatus.RESOLVED },
+          OR: [
+            { assignedAgentId: null },
+            {
+              assignedAgentId: 'agent-1',
+              status: { not: TicketStatus.IN_PROGRESS },
+            },
+          ],
+        },
+        data: {
+          assignedAgentId: 'agent-1',
+          status: TicketStatus.IN_PROGRESS,
+        },
+      });
+      expect(prisma.message.create).toHaveBeenCalledTimes(1);
       expect(result.assignedAgentId).toBe('agent-1');
+    });
+
+    it('should throw ConflictException on concurrent claim race when atomic updateMany matches 0 rows', async () => {
+      (prisma.ticket.findUnique as jest.Mock)
+        .mockResolvedValueOnce(mockTicket)
+        .mockResolvedValueOnce({
+          ...mockTicket,
+          assignedAgentId: 'agent-other',
+          status: TicketStatus.IN_PROGRESS,
+        });
+      (prisma.ticket.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+      await expect(service.claimTicket(mockTicket.id, 'agent-1')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.message.create).not.toHaveBeenCalled();
+    });
+
+    it('should return claimed ticket idempotently on concurrent same-agent double claim without duplicate system messages', async () => {
+      const claimedBySame = {
+        ...mockTicket,
+        assignedAgentId: 'agent-1',
+        status: TicketStatus.IN_PROGRESS,
+      };
+      (prisma.ticket.findUnique as jest.Mock)
+        .mockResolvedValueOnce(mockTicket)
+        .mockResolvedValueOnce(claimedBySame);
+      (prisma.ticket.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+      const result = await service.claimTicket(mockTicket.id, 'agent-1');
+      expect(result.assignedAgentId).toBe('agent-1');
+      expect(prisma.message.create).not.toHaveBeenCalled();
     });
 
     it('should throw ConflictException if ticket is already claimed by another agent', async () => {
@@ -436,6 +607,40 @@ describe('TicketsService', () => {
         }),
       );
       expect(result.rating).toBe(5);
+    });
+
+    it('should fall back to latest SYSTEM message when conversation has no AI or AGENT message', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        conversation: {
+          messages: [{ id: 'msg-sys-1', sender: MessageSender.SYSTEM }],
+        },
+      });
+      (prisma.feedback.upsert as jest.Mock).mockResolvedValue({
+        id: 'fb-sys',
+        rating: 4,
+      });
+
+      const result = await service.recordFeedback(mockTicket.id, mockCustomer.id, 4);
+
+      expect(prisma.feedback.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { messageId: 'msg-sys-1' },
+        }),
+      );
+      expect(result.rating).toBe(4);
+    });
+
+    it('should throw clear BadRequestException for standalone ticket without conversationId', async () => {
+      (prisma.ticket.findUnique as jest.Mock).mockResolvedValue({
+        ...mockTicket,
+        conversationId: null,
+        conversation: null,
+      });
+
+      await expect(
+        service.recordFeedback(mockTicket.id, mockCustomer.id, 5),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 });

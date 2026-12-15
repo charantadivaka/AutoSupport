@@ -114,6 +114,6 @@ This platform utilizes **PostgreSQL 16** with the **pgvector** extension managed
 | `id` | `UUID` | Primary Key |
 | `messageId` | `UUID` | Unique Foreign Key -> `messages.id` (Cascade) |
 | `customerId` | `UUID` | Foreign Key -> `users.id` (Cascade) |
-| `rating` | `INTEGER` | 1 (Thumbs Up) or -1 (Thumbs Down) |
+| `rating` | `INTEGER` | 1–5 CSAT star rating (1 = very poor, 5 = excellent) |
 | `comment` | `TEXT` | Optional user comment |
 | `createdAt` | `TIMESTAMPTZ` | Feedback timestamp |

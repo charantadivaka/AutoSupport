@@ -6,7 +6,7 @@ export interface ConversationStreamPayload {
   event: 'conversation.updated';
   conversationId: string;
   status?: string;
-  reason?: 'customer_message' | 'ai_reply' | 'agent_joined' | 'agent_reply' | 'escalated' | 'resolved' | 'guardrail_blocked';
+  reason?: 'customer_message' | 'ai_reply' | 'agent_joined' | 'agent_reply' | 'escalated' | 'resolved' | 'reopened' | 'guardrail_blocked';
   timestamp: string;
 }
 

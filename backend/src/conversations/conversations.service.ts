@@ -129,6 +129,7 @@ export class ConversationsService {
           },
         },
         tickets: {
+          orderBy: { createdAt: 'desc' },
           select: {
             id: true,
             subject: true,

@@ -31,6 +31,11 @@ const ACTIVE_TICKET_STATUSES: TicketStatus[] = [
   TicketStatus.WAITING_FOR_CUSTOMER,
 ];
 
+const TICKET_SUMMARY_INCLUDE = {
+  customer: { select: { id: true, name: true, email: true } },
+  assignedAgent: { select: { id: true, name: true, email: true } },
+};
+
 const TICKET_DETAIL_INCLUDE = {
   customer: { select: { id: true, name: true, email: true } },
   assignedAgent: { select: { id: true, name: true, email: true } },
@@ -64,6 +69,15 @@ export class TicketsService {
     dto: CreateTicketDto,
     role: Role = Role.CUSTOMER,
   ) {
+    const normalizedSubject = dto.subject?.trim();
+    const normalizedDescription = dto.description?.trim();
+    if (!normalizedSubject) {
+      throw new BadRequestException('Subject cannot be empty');
+    }
+    if (!normalizedDescription) {
+      throw new BadRequestException('Description cannot be empty');
+    }
+
     let ticketCustomerId = userId;
 
     // 1. Verify conversation existence & ownership (prevents IDOR & transcript leaks)
@@ -93,6 +107,7 @@ export class TicketsService {
           conversationId: dto.conversationId,
           status: { in: ACTIVE_TICKET_STATUSES },
         },
+        include: TICKET_SUMMARY_INCLUDE,
       });
 
       if (activeTicket) {
@@ -104,17 +119,17 @@ export class TicketsService {
     }
 
     // 3. Automated AI Conversation Synopsis Generation (outside DB transaction)
-    let synopsisSummary = dto.conversationSummary || null;
+    let synopsisSummary = dto.conversationSummary?.trim() || null;
     if (!synopsisSummary && dto.conversationId) {
       try {
-        const historyMessages = await this.prisma.message.findMany({
+        const recentMessages = await this.prisma.message.findMany({
           where: { conversationId: dto.conversationId },
-          orderBy: { createdAt: 'asc' },
+          orderBy: { createdAt: 'desc' },
           take: 10,
         });
 
-        if (historyMessages.length > 0) {
-          const chatContext = historyMessages.map((m) => ({
+        if (Array.isArray(recentMessages) && recentMessages.length > 0) {
+          const chatContext = [...recentMessages].reverse().map((m) => ({
             role: (m.sender === MessageSender.CUSTOMER
               ? 'customer'
               : m.sender === MessageSender.AGENT
@@ -136,16 +151,17 @@ export class TicketsService {
 
     // 4. Persist ticket & update conversation atomically, handling concurrent P2002 races
     try {
-      const ticket = await this.prisma.$transaction(async (tx) => {
+      const txResult = await this.prisma.$transaction(async (tx) => {
         if (dto.conversationId) {
           const existingInTx = await tx.ticket.findFirst({
             where: {
               conversationId: dto.conversationId,
               status: { in: ACTIVE_TICKET_STATUSES },
             },
+            include: TICKET_SUMMARY_INCLUDE,
           });
           if (existingInTx) {
-            return existingInTx;
+            return { ticket: existingInTx, created: false };
           }
         }
 
@@ -153,17 +169,14 @@ export class TicketsService {
           data: {
             customerId: ticketCustomerId,
             conversationId: dto.conversationId,
-            subject: dto.subject.trim(),
-            description: dto.description.trim(),
-            category: dto.category || 'General',
+            subject: normalizedSubject,
+            description: normalizedDescription,
+            category: dto.category?.trim() || 'General',
             priority: dto.priority || TicketPriority.MEDIUM,
             status: TicketStatus.OPEN,
             conversationSummary: synopsisSummary,
           },
-          include: {
-            customer: { select: { id: true, name: true, email: true } },
-            assignedAgent: { select: { id: true, name: true, email: true } },
-          },
+          include: TICKET_SUMMARY_INCLUDE,
         });
 
         if (dto.conversationId) {
@@ -173,20 +186,23 @@ export class TicketsService {
           });
         }
 
-        return created;
+        return { ticket: created, created: true };
       });
 
-      this.logger.log(`Created support ticket ${ticket.id} for customer ${ticketCustomerId}`);
-      this.realtimeService?.emitTicketUpdate('ticket.created', ticket.id, {
-        conversationId: ticket.conversationId,
-        status: ticket.status,
-        reason: 'created',
-      });
-      if (ticket.conversationId) {
-        this.realtimeService?.emitConversationUpdate(ticket.conversationId, {
-          status: ConversationStatus.WAITING_AGENT,
-          reason: 'escalated',
+      const ticket = txResult.ticket;
+      if (txResult.created) {
+        this.logger.log(`Created support ticket ${ticket.id} for customer ${ticketCustomerId}`);
+        this.realtimeService?.emitTicketUpdate('ticket.created', ticket.id, {
+          conversationId: ticket.conversationId,
+          status: ticket.status,
+          reason: 'created',
         });
+        if (ticket.conversationId) {
+          this.realtimeService?.emitConversationUpdate(ticket.conversationId, {
+            status: ConversationStatus.WAITING_AGENT,
+            reason: 'escalated',
+          });
+        }
       }
       return ticket;
     } catch (err: any) {
@@ -196,6 +212,7 @@ export class TicketsService {
             conversationId: dto.conversationId,
             status: { in: ACTIVE_TICKET_STATUSES },
           },
+          include: TICKET_SUMMARY_INCLUDE,
         });
         if (winningTicket) {
           this.logger.log(
@@ -297,6 +314,23 @@ export class TicketsService {
       throw new NotFoundException(`Ticket with ID ${id} not found`);
     }
 
+    if (dto.assignedAgentId !== undefined) {
+      const assignee = await this.prisma.user.findUnique({
+        where: { id: dto.assignedAgentId },
+        select: { id: true, role: true },
+      });
+      if (!assignee) {
+        throw new BadRequestException(
+          `Assigned agent with ID ${dto.assignedAgentId} does not exist`,
+        );
+      }
+      if (assignee.role !== Role.AGENT && assignee.role !== Role.ADMIN) {
+        throw new BadRequestException(
+          'Assigned agent must have AGENT or ADMIN role',
+        );
+      }
+    }
+
     const data: any = {};
     if (dto.status !== undefined) data.status = dto.status;
     if (dto.priority !== undefined) data.priority = dto.priority;
@@ -304,15 +338,33 @@ export class TicketsService {
     if (dto.resolutionNotes !== undefined) data.resolutionNotes = dto.resolutionNotes;
     if (dto.conversationSummary !== undefined) data.conversationSummary = dto.conversationSummary;
 
+    const isReopening =
+      ticket.status === TicketStatus.RESOLVED &&
+      dto.status !== undefined &&
+      dto.status !== TicketStatus.RESOLVED;
+
     if (dto.status === TicketStatus.RESOLVED && !ticket.resolvedAt) {
       data.resolvedAt = new Date();
+    } else if (isReopening) {
+      data.resolvedAt = null;
     }
+
+    const reopenedConversationStatus =
+      dto.status === TicketStatus.IN_PROGRESS ||
+      Boolean(dto.assignedAgentId ?? ticket.assignedAgentId)
+        ? ConversationStatus.ACTIVE
+        : ConversationStatus.WAITING_AGENT;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (dto.status === TicketStatus.RESOLVED && ticket.conversationId) {
         await tx.conversation.update({
           where: { id: ticket.conversationId },
           data: { status: ConversationStatus.RESOLVED },
+        });
+      } else if (isReopening && ticket.conversationId) {
+        await tx.conversation.update({
+          where: { id: ticket.conversationId },
+          data: { status: reopenedConversationStatus },
         });
       }
 
@@ -333,6 +385,11 @@ export class TicketsService {
       this.realtimeService?.emitConversationUpdate(updated.conversationId, {
         status: ConversationStatus.RESOLVED,
         reason: 'resolved',
+      });
+    } else if (updated.conversationId && isReopening) {
+      this.realtimeService?.emitConversationUpdate(updated.conversationId, {
+        status: reopenedConversationStatus,
+        reason: 'reopened',
       });
     }
     return updated;
@@ -359,7 +416,42 @@ export class TicketsService {
       return this.findOne(id, agentId, Role.AGENT);
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { updated, newlyClaimed } = await this.prisma.$transaction(async (tx) => {
+      const claimResult = await tx.ticket.updateMany({
+        where: {
+          id,
+          status: { not: TicketStatus.RESOLVED },
+          OR: [
+            { assignedAgentId: null },
+            {
+              assignedAgentId: agentId,
+              status: { not: TicketStatus.IN_PROGRESS },
+            },
+          ],
+        },
+        data: {
+          assignedAgentId: agentId,
+          status: TicketStatus.IN_PROGRESS,
+        },
+      });
+
+      if (claimResult.count === 0) {
+        const latest = await tx.ticket.findUnique({
+          where: { id },
+          include: TICKET_DETAIL_INCLUDE,
+        });
+        if (!latest) {
+          throw new NotFoundException(`Ticket with ID ${id} not found`);
+        }
+        if (latest.status === TicketStatus.RESOLVED) {
+          throw new BadRequestException('Cannot claim a ticket that is already resolved');
+        }
+        if (latest.assignedAgentId && latest.assignedAgentId !== agentId) {
+          throw new ConflictException('Ticket is already claimed by another agent');
+        }
+        return { updated: latest, newlyClaimed: false };
+      }
+
       if (ticket.conversationId) {
         await tx.message.create({
           data: {
@@ -374,27 +466,30 @@ export class TicketsService {
         });
       }
 
-      return tx.ticket.update({
+      const claimedTicket = await tx.ticket.findUnique({
         where: { id },
-        data: {
-          assignedAgentId: agentId,
-          status: TicketStatus.IN_PROGRESS,
-        },
         include: TICKET_DETAIL_INCLUDE,
       });
+      if (!claimedTicket) {
+        throw new NotFoundException(`Ticket with ID ${id} not found`);
+      }
+
+      return { updated: claimedTicket, newlyClaimed: true };
     });
 
-    this.logger.log(`Ticket ${id} claimed by agent ${agentId}`);
-    this.realtimeService?.emitTicketUpdate('ticket.updated', updated.id, {
-      conversationId: updated.conversationId,
-      status: updated.status,
-      reason: 'claimed',
-    });
-    if (updated.conversationId) {
-      this.realtimeService?.emitConversationUpdate(updated.conversationId, {
-        status: ConversationStatus.ACTIVE,
-        reason: 'agent_joined',
+    if (newlyClaimed) {
+      this.logger.log(`Ticket ${id} claimed by agent ${agentId}`);
+      this.realtimeService?.emitTicketUpdate('ticket.updated', updated.id, {
+        conversationId: updated.conversationId,
+        status: updated.status,
+        reason: 'claimed',
       });
+      if (updated.conversationId) {
+        this.realtimeService?.emitConversationUpdate(updated.conversationId, {
+          status: ConversationStatus.ACTIVE,
+          reason: 'agent_joined',
+        });
+      }
     }
     return updated;
   }
@@ -539,9 +634,13 @@ export class TicketsService {
         conversation: {
           include: {
             messages: {
-              where: { sender: { in: [MessageSender.AI, MessageSender.AGENT] } },
+              where: {
+                sender: {
+                  in: [MessageSender.AI, MessageSender.AGENT, MessageSender.SYSTEM],
+                },
+              },
               orderBy: { createdAt: 'desc' },
-              take: 1,
+              take: 20,
             },
           },
         },
@@ -556,9 +655,22 @@ export class TicketsService {
       throw new ForbiddenException('You can only submit feedback for your own support tickets');
     }
 
-    const targetMessage = ticket.conversation?.messages?.[0];
+    if (!ticket.conversationId || !ticket.conversation) {
+      throw new BadRequestException(
+        'Feedback can only be recorded for tickets linked to a conversation',
+      );
+    }
+
+    const candidateMessages = ticket.conversation.messages ?? [];
+    const targetMessage =
+      candidateMessages.find(
+        (m) => m.sender === MessageSender.AGENT || m.sender === MessageSender.AI,
+      ) ?? candidateMessages.find((m) => m.sender === MessageSender.SYSTEM);
+
     if (!targetMessage) {
-      throw new BadRequestException('No agent or AI message found to attach feedback to');
+      throw new BadRequestException(
+        'No agent, AI, or system response found to attach feedback to',
+      );
     }
 
     // Upsert feedback
