@@ -25,6 +25,8 @@ export interface RetrievedChunk {
   content: string;
   pageNumber: number | null;
   similarityScore: number;
+  vectorScore?: number;
+  keywordScore?: number;
   rrfScore?: number;
   documentTitle: string;
   originalFilename: string;
@@ -205,25 +207,46 @@ export class KnowledgeService {
             )::float AS rrf_score
           FROM vector_candidates vc
           FULL OUTER JOIN keyword_candidates kc ON vc.id = kc.id
+        ),
+        scored AS (
+          SELECT
+            dc.id,
+            dc."documentId",
+            dc."chunkIndex",
+            dc.content,
+            dc."pageNumber",
+            (
+              CASE
+                WHEN dc.embedding IS NOT NULL
+                THEN GREATEST(0.0, (1 - (dc.embedding <=> ${vectorStr}::vector))::float)
+                ELSE 0.0
+              END
+            )::float AS "vectorScore",
+            f.keyword_score::float AS "keywordScore",
+            LEAST(
+              0.99,
+              GREATEST(
+                0.0,
+                (
+                  CASE
+                    WHEN dc.embedding IS NOT NULL
+                    THEN GREATEST(0.0, (1 - (dc.embedding <=> ${vectorStr}::vector))::float)
+                    ELSE 0.0
+                  END
+                ) + LEAST(0.30, f.keyword_score * 0.35)
+              )
+            )::float AS "similarityScore",
+            f.rrf_score AS "rrfScore",
+            kd.title AS "documentTitle",
+            kd."originalFilename"
+          FROM fused f
+          JOIN "document_chunks" dc ON f.id = dc.id
+          JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
         )
-        SELECT
-          dc.id,
-          dc."documentId",
-          dc."chunkIndex",
-          dc.content,
-          dc."pageNumber",
-          GREATEST(
-            f.vector_score,
-            CASE WHEN f.keyword_score > 0 THEN LEAST(0.95, 0.55 + f.keyword_score * 0.4) ELSE 0 END
-          )::float AS "similarityScore",
-          f.rrf_score AS "rrfScore",
-          kd.title AS "documentTitle",
-          kd."originalFilename"
-        FROM fused f
-        JOIN "document_chunks" dc ON f.id = dc.id
-        JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
-        WHERE f.vector_score >= ${threshold} OR f.keyword_score > 0
-        ORDER BY f.rrf_score DESC, "similarityScore" DESC
+        SELECT *
+        FROM scored
+        WHERE "similarityScore" >= ${threshold}
+        ORDER BY "rrfScore" DESC, "similarityScore" DESC
         LIMIT ${limit};
       `;
 
@@ -234,6 +257,12 @@ export class KnowledgeService {
         content: r.content,
         pageNumber: r.pageNumber,
         similarityScore: Number(Number(r.similarityScore).toFixed(4)),
+        ...(r.vectorScore !== undefined && r.vectorScore !== null
+          ? { vectorScore: Number(Number(r.vectorScore).toFixed(4)) }
+          : {}),
+        ...(r.keywordScore !== undefined && r.keywordScore !== null
+          ? { keywordScore: Number(Number(r.keywordScore).toFixed(4)) }
+          : {}),
         ...(r.rrfScore !== undefined && r.rrfScore !== null
           ? { rrfScore: Number(Number(r.rrfScore).toFixed(6)) }
           : {}),
@@ -253,13 +282,18 @@ export class KnowledgeService {
         include: {
           document: { select: { title: true, originalFilename: true } },
         },
-        take: 50,
+        orderBy: { createdAt: 'desc' },
+        take: 500,
       });
 
-      const queryTerms = trimmedQuery
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length > 2);
+      const queryTerms = Array.from(
+        new Set(
+          trimmedQuery
+            .toLowerCase()
+            .split(/\s+/)
+            .filter((w) => w.length > 2),
+        ),
+      );
 
       const keywordScored = chunks
         .map((c) => {
@@ -271,7 +305,7 @@ export class KnowledgeService {
           const score = queryTerms.length > 0 ? matchCount / queryTerms.length : 0;
           return { chunk: c, matchCount, score };
         })
-        .filter((entry) => entry.matchCount > 0)
+        .filter((entry) => entry.matchCount > 0 && entry.score >= threshold)
         .sort((a, b) => b.score - a.score);
 
       const fusedMap = fuseHybridRanks(
@@ -288,7 +322,8 @@ export class KnowledgeService {
             chunkIndex: chunk.chunkIndex,
             content: chunk.content,
             pageNumber: chunk.pageNumber,
-            similarityScore: Number((0.7 + score * 0.25).toFixed(4)),
+            similarityScore: Number(score.toFixed(4)),
+            keywordScore: Number(score.toFixed(4)),
             rrfScore: rrf ? Number(rrf.rrfScore.toFixed(6)) : undefined,
             documentTitle: chunk.document.title,
             originalFilename: chunk.document.originalFilename,

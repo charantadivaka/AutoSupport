@@ -191,7 +191,7 @@ describe('KnowledgeService', () => {
       expect(results[0].documentTitle).toBe('Return Policy');
     });
 
-    it('should execute hybrid pgvector + tsvector RRF SQL query and preserve rrfScore', async () => {
+    it('should execute hybrid pgvector + tsvector RRF SQL query without bypassing threshold', async () => {
       (prisma.$queryRaw as jest.Mock).mockResolvedValue([
         {
           id: 'chunk-hybrid',
@@ -200,6 +200,8 @@ describe('KnowledgeService', () => {
           content: 'Error ERR-5002 requires cache reset.',
           pageNumber: 2,
           similarityScore: '0.8420',
+          vectorScore: '0.7500',
+          keywordScore: '0.2629',
           rrfScore: '0.032787',
           documentTitle: 'Troubleshooting Guide',
           originalFilename: 'troubleshooting.pdf',
@@ -214,11 +216,17 @@ describe('KnowledgeService', () => {
       expect(sqlText).toContain('websearch_to_tsquery');
       expect(sqlText).toContain('ts_rank_cd');
       expect(sqlText).toContain('<=>');
+      expect(sqlText).toContain('WHERE "similarityScore" >=');
+      expect(sqlText).not.toContain('OR f.keyword_score > 0');
+      expect(results[0].vectorScore).toBe(0.75);
+      expect(results[0].keywordScore).toBe(0.2629);
       expect(results[0].rrfScore).toBeCloseTo(0.032787, 6);
     });
 
-    it('should fall back to keyword RRF ranking when raw query fails', async () => {
-      (prisma.$queryRaw as jest.Mock).mockRejectedValueOnce(new Error('pgvector unavailable'));
+    it('should enforce threshold in keyword RRF fallback and filter weak single-word matches', async () => {
+      (prisma.$queryRaw as jest.Mock)
+        .mockRejectedValueOnce(new Error('pgvector unavailable'))
+        .mockRejectedValueOnce(new Error('pgvector unavailable'));
       (prisma.documentChunk.findMany as jest.Mock).mockResolvedValue([
         {
           id: 'chunk-weak',
@@ -238,11 +246,39 @@ describe('KnowledgeService', () => {
         },
       ]);
 
-      const results = await service.searchSimilarChunks('error err-5002 reset', 2, 0.5);
+      // At threshold 0.5, chunk-weak (1/3 terms = 0.3333) is excluded while chunk-exact (3/3 = 1.0) passes
+      const strictResults = await service.searchSimilarChunks('error err-5002 reset', 2, 0.5);
+      expect(strictResults).toHaveLength(1);
+      expect(strictResults[0].id).toBe('chunk-exact');
+      expect(strictResults[0].similarityScore).toBe(1);
 
-      expect(results).toHaveLength(2);
-      expect(results[0].id).toBe('chunk-exact');
-      expect(results[0].rrfScore).toBeGreaterThan(results[1].rrfScore ?? 0);
+      // At threshold 0.3, both appear ranked by RRF with honest term-overlap scores
+      const looseResults = await service.searchSimilarChunks('error err-5002 reset', 2, 0.3);
+      expect(looseResults).toHaveLength(2);
+      expect(looseResults[0].id).toBe('chunk-exact');
+      expect(looseResults[1].similarityScore).toBeCloseTo(0.3333, 4);
+      expect(looseResults[0].rrfScore).toBeGreaterThan(looseResults[1].rrfScore ?? 0);
+    });
+
+    it('should reject unrelated queries sharing a single incidental word in fallback when below RAG threshold', async () => {
+      (prisma.$queryRaw as jest.Mock).mockRejectedValueOnce(new Error('pgvector unavailable'));
+      (prisma.documentChunk.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'chunk-policy',
+          documentId: 'doc-1',
+          chunkIndex: 0,
+          content: 'Standard returns and refunds are processed within 5 business days.',
+          pageNumber: 1,
+          document: { title: 'Return Policy', originalFilename: 'policy.txt' },
+        },
+      ]);
+
+      const results = await service.searchSimilarChunks(
+        'Can I get a refund for Mars spaceship rocket fuel?',
+        4,
+        0.45,
+      );
+      expect(results).toEqual([]);
     });
   });
 
