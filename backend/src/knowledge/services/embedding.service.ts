@@ -11,6 +11,7 @@ export class EmbeddingService {
   private readonly logger = new Logger(EmbeddingService.name);
   readonly dimension = 1536;
   readonly activeProviderName: EmbeddingProviderName;
+  readonly activeModelName: string;
 
   private openAiClient: OpenAI | null = null;
   private geminiClient: GoogleGenerativeAI | null = null;
@@ -59,6 +60,7 @@ export class EmbeddingService {
         maxRetries: 0,
       });
       this.activeProviderName = 'openai';
+      this.activeModelName = this.openAiModel;
       this.logger.log(
         `Embedding provider initialized: openai (${this.openAiModel}, ${this.dimension} dims)`,
       );
@@ -70,11 +72,13 @@ export class EmbeddingService {
     ) {
       this.geminiClient = new GoogleGenerativeAI(geminiKey);
       this.activeProviderName = 'gemini';
+      this.activeModelName = this.geminiModel;
       this.logger.log(
         `Embedding provider initialized: gemini (${this.geminiModel}, zero-padded to ${this.dimension} dims)`,
       );
     } else {
       this.activeProviderName = 'mock';
+      this.activeModelName = 'deterministic-hash-1536';
       if (configured !== 'mock') {
         this.logger.warn(
           `Embedding provider "${configured}" has no valid API key configured; using deterministic mock embeddings.`,

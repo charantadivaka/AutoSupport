@@ -1,5 +1,4 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
-import { PDFParse } from 'pdf-parse';
 
 export interface ExtractedPage {
   pageNumber: number;
@@ -23,8 +22,9 @@ export class TextExtractorService {
   ): Promise<ExtractedDocument> {
     const lowerFilename = filename.toLowerCase();
 
-    // 1. PDF File Extraction (pdf-parse v2 class-based API)
+    // 1. PDF File Extraction (pdf-parse v2 class-based API, lazy-loaded to avoid eager native canvas init)
     if (mimetype === 'application/pdf' || lowerFilename.endsWith('.pdf')) {
+      const { PDFParse } = await import('pdf-parse');
       const parser = new PDFParse({ data: buffer });
       try {
         const result = await parser.getText();

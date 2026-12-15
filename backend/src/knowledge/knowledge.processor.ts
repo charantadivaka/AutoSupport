@@ -225,11 +225,21 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
             const batchEnd = Math.min(offset + CHUNK_INSERT_BATCH_SIZE, chunks.length);
             const valueTuples: Prisma.Sql[] = [];
 
+            const embeddingProvider =
+              this.embeddingService.activeProviderName ?? 'mock';
+            const embeddingModel =
+              this.embeddingService.activeModelName ?? 'unknown';
+
             for (let i = offset; i < batchEnd; i++) {
               const chunk = chunks[i];
               const embedding = embeddings[i];
               const chunkId = uuidv4();
               const vectorStr = `[${embedding.join(',')}]`;
+              const enrichedMetadata = {
+                ...chunk.metadata,
+                embeddingProvider,
+                embeddingModel,
+              };
 
               valueTuples.push(
                 Prisma.sql`(
@@ -239,7 +249,7 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
                   ${chunk.content},
                   ${chunk.pageNumber},
                   ${vectorStr}::vector,
-                  ${JSON.stringify(chunk.metadata)}::jsonb,
+                  ${JSON.stringify(enrichedMetadata)}::jsonb,
                   NOW()
                 )`,
               );

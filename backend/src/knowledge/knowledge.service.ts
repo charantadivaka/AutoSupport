@@ -162,9 +162,11 @@ export class KnowledgeService {
     const queryEmbedding = await this.embeddingService.generateEmbedding(trimmedQuery);
     const vectorStr = `[${queryEmbedding.join(',')}]`;
     const candidateLimit = Math.max(limit * 5, 20);
+    const vectorCandidateLimit = Math.max(limit * 6, 30);
 
     try {
-      // Hybrid Search: fuse pgvector cosine similarity + PostgreSQL GIN tsvector ranking via RRF
+      // Hybrid Search: query HNSW index directly on document_chunks, fuse with GIN tsvector via RRF,
+      // then enforce document completion status and threshold in the outer join.
       const rawResults: any[] = await this.prisma.$queryRaw`
         WITH vector_candidates AS (
           SELECT
@@ -172,11 +174,9 @@ export class KnowledgeService {
             (1 - (dc.embedding <=> ${vectorStr}::vector))::float AS vector_score,
             ROW_NUMBER() OVER (ORDER BY dc.embedding <=> ${vectorStr}::vector ASC) AS vector_rank
           FROM "document_chunks" dc
-          JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
           WHERE dc.embedding IS NOT NULL
-            AND kd."processingStatus" = 'COMPLETED'
           ORDER BY dc.embedding <=> ${vectorStr}::vector ASC
-          LIMIT ${candidateLimit}
+          LIMIT ${vectorCandidateLimit}
         ),
         tsq AS (
           SELECT websearch_to_tsquery('english', ${trimmedQuery}) AS q
@@ -237,11 +237,13 @@ export class KnowledgeService {
               )
             )::float AS "similarityScore",
             f.rrf_score AS "rrfScore",
+            dc.metadata->>'embeddingProvider' AS "embeddingProvider",
             kd.title AS "documentTitle",
             kd."originalFilename"
           FROM fused f
           JOIN "document_chunks" dc ON f.id = dc.id
           JOIN "knowledge_documents" kd ON dc."documentId" = kd.id
+          WHERE kd."processingStatus" = 'COMPLETED'
         )
         SELECT *
         FROM scored
@@ -249,6 +251,18 @@ export class KnowledgeService {
         ORDER BY "rrfScore" DESC, "similarityScore" DESC
         LIMIT ${limit};
       `;
+
+      const activeEmbeddingProvider = this.embeddingService.activeProviderName;
+      if (
+        activeEmbeddingProvider &&
+        rawResults.some(
+          (r) => r.embeddingProvider && r.embeddingProvider !== activeEmbeddingProvider,
+        )
+      ) {
+        this.logger.warn(
+          `Embedding provider mismatch detected during retrieval (active=${activeEmbeddingProvider}); consider re-indexing mismatched knowledge documents.`,
+        );
+      }
 
       return rawResults.map((r) => ({
         id: r.id,

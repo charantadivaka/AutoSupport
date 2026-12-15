@@ -1,9 +1,10 @@
-import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, Optional, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../common/redis/redis.service';
 import { TokenRevocationService } from '../token-revocation.service';
 
 export interface JwtPayload {
@@ -14,12 +15,18 @@ export interface JwtPayload {
   tokenType?: string;
 }
 
+const USER_CACHE_TTL_SECONDS = 30;
+const USER_CACHE_PREFIX = 'auth:user:';
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
+  private readonly logger = new Logger(JwtStrategy.name);
+
   constructor(
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
     @Optional() private readonly tokenRevocationService?: TokenRevocationService,
+    @Optional() private readonly redisService?: RedisService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
@@ -54,6 +61,30 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       }
     }
 
+    const redisClient = this.redisService?.getClient() ?? null;
+    const cacheKey = `${USER_CACHE_PREFIX}${payload.sub}`;
+
+    if (redisClient) {
+      try {
+        const cachedRaw = await redisClient.get(cacheKey);
+        if (cachedRaw) {
+          const cachedUser = JSON.parse(cachedRaw) as {
+            id: string;
+            name: string;
+            email: string;
+            role: string;
+            createdAt: string | Date;
+          };
+          if (cachedUser?.id === payload.sub) {
+            return cachedUser;
+          }
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.debug(`Redis user cache read failed (${message}); querying DB`);
+      }
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: {
@@ -67,6 +98,15 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     if (!user) {
       throw new UnauthorizedException('User account associated with this session no longer exists');
+    }
+
+    if (redisClient) {
+      try {
+        await redisClient.set(cacheKey, JSON.stringify(user), 'EX', USER_CACHE_TTL_SECONDS);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.debug(`Redis user cache write failed (${message})`);
+      }
     }
 
     return user;
