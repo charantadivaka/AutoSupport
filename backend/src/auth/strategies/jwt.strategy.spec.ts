@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../common/redis/redis.service';
 import { TokenRevocationService } from '../token-revocation.service';
 import { JwtStrategy } from './jwt.strategy';
 
@@ -84,5 +85,52 @@ describe('JwtStrategy', () => {
 
     expect(revocation.isRevoked).toHaveBeenCalledWith('valid-jti');
     expect(user.id).toBe('user-1');
+  });
+
+  it('uses Redis short-TTL cache on repeat validation and populates cache on miss', async () => {
+    const store = new Map<string, string>();
+    const redisClient = {
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      set: jest.fn(async (key: string, val: string) => {
+        store.set(key, val);
+        return 'OK';
+      }),
+    };
+    const redisService = {
+      getClient: () => redisClient,
+    } as unknown as RedisService;
+
+    const configService = {
+      getOrThrow: jest.fn().mockReturnValue('access-secret-at-least-32-chars-long'),
+    } as unknown as ConfigService;
+
+    const cachedStrategy = new JwtStrategy(
+      configService,
+      prisma as unknown as PrismaService,
+      revocation as unknown as TokenRevocationService,
+      redisService,
+    );
+
+    const payload = {
+      sub: 'user-1',
+      email: 'jane@example.com',
+      role: Role.CUSTOMER,
+      jti: 'valid-jti-1',
+      tokenType: 'access',
+    };
+
+    const first = await cachedStrategy.validate(payload);
+    expect(first.id).toBe('user-1');
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
+    expect(redisClient.set).toHaveBeenCalledWith(
+      'auth:user:user-1',
+      expect.any(String),
+      'EX',
+      30,
+    );
+
+    const second = await cachedStrategy.validate({ ...payload, jti: 'valid-jti-2' });
+    expect(second.id).toBe('user-1');
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
   });
 });

@@ -526,6 +526,29 @@ describe('HTTP Contract & Workflow E2E (Supertest)', () => {
     expect(replayRes.headers['x-idempotency-replayed']).toBe('true');
     expect(replayRes.body.id).toBe(ticketId);
 
+    // Reusing an Idempotency-Key with a different payload is rejected with 422
+    await custAAgent
+      .post('/api/tickets')
+      .set('Origin', 'http://localhost:3000')
+      .set('Idempotency-Key', idempotencyKey)
+      .send({
+        conversationId: convId,
+        subject: 'Different subject',
+        description: 'Different payload with same key',
+        category: 'refund_return',
+      })
+      .expect(422);
+
+    // CSRF token endpoint issues csrf_token cookie and value; whitespace messages are rejected
+    const csrfRes = await custAAgent.get('/api/auth/csrf').expect(200);
+    expect(typeof csrfRes.body.csrfToken).toBe('string');
+
+    await custAAgent
+      .post(`/api/conversations/${convId}/messages`)
+      .set('Origin', 'http://localhost:3000')
+      .send({ content: '   ' })
+      .expect(400);
+
     // 8. Agent logs in (HttpOnly cookies, no JWT in JSON), claims ticket, AI stays silent
     const agentAgent = request.agent(server);
     const agentLogin = await agentAgent

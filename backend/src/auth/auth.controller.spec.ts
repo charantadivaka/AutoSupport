@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Role } from '@prisma/client';
@@ -126,5 +126,27 @@ describe('AuthController', () => {
       CSRF_COOKIE_NAME,
       expect.objectContaining({ path: '/' }),
     );
+  });
+
+  it('disables RBAC test endpoints with NotFoundException when NODE_ENV=production', () => {
+    expect(() =>
+      controller.adminOnlyCheck({
+        id: 'admin-1',
+        name: 'Admin',
+        email: 'admin@example.com',
+        role: Role.ADMIN,
+        createdAt: new Date(),
+      }),
+    ).toThrow(NotFoundException);
+
+    expect(() =>
+      controller.agentOnlyCheck({
+        id: 'agent-1',
+        name: 'Agent',
+        email: 'agent@example.com',
+        role: Role.AGENT,
+        createdAt: new Date(),
+      }),
+    ).toThrow(NotFoundException);
   });
 });

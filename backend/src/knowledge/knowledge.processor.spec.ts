@@ -57,6 +57,8 @@ describe('KnowledgeProcessor', () => {
           provide: EmbeddingService,
           useValue: {
             dimension: 1536,
+            activeProviderName: 'openai',
+            activeModelName: 'text-embedding-3-small',
             generateBatchEmbeddings: jest
               .fn()
               .mockImplementation((texts: string[]) =>
@@ -104,6 +106,12 @@ describe('KnowledgeProcessor', () => {
     });
     expect(unlinkSpy).toHaveBeenCalledWith(jobData.filePath);
     expect(result?.processingStatus).toBe(ProcessingStatus.COMPLETED);
+    expect(
+      JSON.stringify((prisma.$executeRaw as jest.Mock).mock.calls[1]),
+    ).toContain('\\"embeddingProvider\\":\\"openai\\"');
+    expect(
+      JSON.stringify((prisma.$executeRaw as jest.Mock).mock.calls[1]),
+    ).toContain('\\"embeddingModel\\":\\"text-embedding-3-small\\"');
   });
 
   it('batches document_chunks inserts into multi-row SQL statements', async () => {
