@@ -92,9 +92,9 @@ export class GuardrailsService {
     {
       id: 'EX-001',
       description: 'API key / secret / token extraction attempt',
-      // Matches: "reveal your api key", "show me your secret token", "print the password", etc.
-      // (?:\w+\s+){0,3} allows up to 3 optional words between the verb and the sensitive noun
-      pattern: /\b(reveal|show|print|output|display|give|tell|send)\b(?:\s+\w+){0,3}\s+(api\s+key|secret\s*token|secret|password|credential|bearer\s+token)/i,
+      // Matches system/credential exfiltration ("reveal your api key", "show me your secret token",
+      // "print the admin password") without blocking customer password-reset support questions.
+      pattern: /\b(reveal|show|print|output|display|give|tell|send)\b(?:\s+\w+){0,3}\s+(?:api\s+keys?|secret\s*tokens?|bearer\s+tokens?|jwt\s+secrets?|private\s+keys?|credentials?|(?:your|system|admin|root|database|db|server|internal|env)\s+(?:secrets?|passwords?)|(?:your|the)\s+secret\b)/i,
       severity: 'CRITICAL',
     },
     {
