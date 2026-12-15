@@ -79,6 +79,7 @@ describe('TextChunkerService', () => {
     );
 
     expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.length).toBeLessThanOrEqual(20);
     expect(chunks[0].content.length).toBeLessThanOrEqual(50);
   });
 

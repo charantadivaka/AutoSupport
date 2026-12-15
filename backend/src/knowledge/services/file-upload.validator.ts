@@ -70,6 +70,32 @@ export function assertSafeUpload(file: Express.Multer.File): void {
         'File extension is PDF but contents are not a valid PDF',
       );
     }
+    return;
+  }
+
+  if (file.buffer.includes(0)) {
+    throw new BadRequestException(
+      'Uploaded text file contains invalid binary NUL bytes',
+    );
+  }
+
+  let decodedText: string;
+  try {
+    decodedText = new TextDecoder('utf-8', { fatal: true }).decode(file.buffer);
+  } catch {
+    throw new BadRequestException(
+      'Uploaded text file is not valid UTF-8 encoded text',
+    );
+  }
+
+  if (extension === '.json') {
+    try {
+      JSON.parse(decodedText);
+    } catch {
+      throw new BadRequestException(
+        'Uploaded .json file does not contain valid JSON',
+      );
+    }
   }
 }
 

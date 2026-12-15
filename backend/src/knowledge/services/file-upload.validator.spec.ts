@@ -75,4 +75,41 @@ describe('assertSafeUpload', () => {
       ),
     ).toThrow(BadRequestException);
   });
+
+  it('rejects binary NUL bytes disguised as a .txt file', () => {
+    expect(() =>
+      assertSafeUpload(
+        makeFile({
+          originalname: 'binary.txt',
+          mimetype: 'application/octet-stream',
+          buffer: Buffer.from([0x4d, 0x5a, 0x00, 0x01]),
+          size: 4,
+        }),
+      ),
+    ).toThrow(BadRequestException);
+  });
+
+  it('validates .json syntax on JSON uploads', () => {
+    expect(() =>
+      assertSafeUpload(
+        makeFile({
+          originalname: 'bad.json',
+          mimetype: 'application/json',
+          buffer: Buffer.from('{bad json'),
+          size: 9,
+        }),
+      ),
+    ).toThrow(BadRequestException);
+
+    expect(() =>
+      assertSafeUpload(
+        makeFile({
+          originalname: 'faq.json',
+          mimetype: 'application/json',
+          buffer: Buffer.from('{"faq":"ok"}'),
+          size: 12,
+        }),
+      ),
+    ).not.toThrow();
+  });
 });

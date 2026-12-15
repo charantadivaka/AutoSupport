@@ -81,10 +81,12 @@ describe('KnowledgeProcessor', () => {
     jest.restoreAllMocks();
   });
 
-  it('transitions document PROCESSING -> COMPLETED with vectorized chunks', async () => {
+  it('transitions document PROCESSING -> COMPLETED with vectorized chunks and cleans up disk file', async () => {
     jest
       .spyOn(fs.promises, 'readFile')
       .mockResolvedValue(Buffer.from('All items can be returned within 30 days for a full refund.'));
+    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const unlinkSpy = jest.spyOn(fs, 'unlinkSync').mockImplementation(() => undefined);
 
     const result = await processor.processDocument(jobData);
 
@@ -97,8 +99,33 @@ describe('KnowledgeProcessor', () => {
     );
     expect(textExtractor.extractText).toHaveBeenCalled();
     expect(embeddingService.generateBatchEmbeddings).toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 30000,
+    });
+    expect(unlinkSpy).toHaveBeenCalledWith(jobData.filePath);
     expect(result?.processingStatus).toBe(ProcessingStatus.COMPLETED);
+  });
+
+  it('batches document_chunks inserts into multi-row SQL statements', async () => {
+    jest
+      .spyOn(fs.promises, 'readFile')
+      .mockResolvedValue(Buffer.from('multi-chunk document'));
+    jest.spyOn(fs, 'existsSync').mockReturnValue(false);
+
+    const manyPages = Array.from({ length: 120 }, (_, i) => ({
+      pageNumber: i + 1,
+      text: `Page ${i + 1} policy content.`,
+    }));
+    (textExtractor.extractText as jest.Mock).mockResolvedValueOnce({
+      fullText: 'multi',
+      pages: manyPages,
+      pageCount: 120,
+    });
+
+    await processor.processDocument(jobData);
+
+    // 1 DELETE + 3 batched INSERT calls (50 + 50 + 20)
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(4);
   });
 
   it('marks document FAILED and clears file when final attempt fails', async () => {

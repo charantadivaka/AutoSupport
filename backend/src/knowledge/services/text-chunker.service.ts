@@ -22,7 +22,8 @@ export class TextChunkerService {
     chunkOverlap = 150,
   ): TextChunk[] {
     const safeChunkSize = Math.max(50, chunkSize);
-    const safeOverlap = Math.max(0, Math.min(chunkOverlap, safeChunkSize - 1));
+    const maxSafeOverlap = Math.floor((safeChunkSize - 1) / 2);
+    const safeOverlap = Math.max(0, Math.min(chunkOverlap, maxSafeOverlap));
     const chunks: TextChunk[] = [];
     let globalIndex = 0;
 

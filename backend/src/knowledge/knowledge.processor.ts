@@ -9,7 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { Job, Queue, Worker, ConnectionOptions } from 'bullmq';
 import * as fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
-import { ProcessingStatus } from '@prisma/client';
+import { Prisma, ProcessingStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
 import { TextExtractorService } from './services/text-extractor.service';
@@ -19,6 +19,8 @@ import { EmbeddingService } from './services/embedding.service';
 export const KNOWLEDGE_INGESTION_QUEUE = 'knowledge-ingestion';
 export const INGEST_DOCUMENT_JOB = 'ingest-document';
 export const DEFAULT_INGEST_ATTEMPTS = 3;
+const CHUNK_INSERT_BATCH_SIZE = 50;
+const INGEST_TX_TIMEOUT_MS = 30000;
 
 export interface KnowledgeIngestionJobData {
   documentId: string;
@@ -51,9 +53,9 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
       (this.configService?.get<string>('ENABLE_REDIS_IN_TEST') ??
         process.env.ENABLE_REDIS_IN_TEST) === 'true';
 
-    if ((isTestEnv && !allowRedisInTest) || !redisUrl || !this.redisService?.isReady()) {
+    if ((isTestEnv && !allowRedisInTest) || !redisUrl) {
       this.logger.log(
-        'BullMQ worker not started (Redis unavailable or test mode); using async in-process fallback',
+        'BullMQ worker not started (REDIS_URL unconfigured or test mode); using async in-process fallback',
       );
       return;
     }
@@ -71,6 +73,9 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
         removeOnFail: 100,
       },
     });
+    this.queue.on('error', (err) => {
+      this.logger.warn(`BullMQ queue Redis error: ${err.message}`);
+    });
 
     this.worker = new Worker<KnowledgeIngestionJobData>(
       KNOWLEDGE_INGESTION_QUEUE,
@@ -84,6 +89,10 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
         concurrency: 2,
       },
     );
+
+    this.worker.on('error', (err) => {
+      this.logger.warn(`BullMQ worker Redis error: ${err.message}`);
+    });
 
     this.worker.on('completed', (job) => {
       this.logger.log(`BullMQ job ${job.id} completed for document ${job.data.documentId}`);
@@ -197,51 +206,67 @@ export class KnowledgeProcessor implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      const updatedDoc = await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`
-          DELETE FROM "document_chunks" WHERE "documentId" = ${documentId}::uuid;
-        `;
+      for (let i = 0; i < chunks.length; i++) {
+        const embedding = embeddings[i];
+        if (!Array.isArray(embedding) || embedding.length !== this.embeddingService.dimension) {
+          throw new Error(
+            `Invalid embedding dimension for chunk ${chunks[i].chunkIndex}: expected ${this.embeddingService.dimension}, got ${embedding?.length ?? 0}`,
+          );
+        }
+      }
 
-        for (let i = 0; i < chunks.length; i++) {
-          const chunk = chunks[i];
-          const embedding = embeddings[i];
-          if (!Array.isArray(embedding) || embedding.length !== this.embeddingService.dimension) {
-            throw new Error(
-              `Invalid embedding dimension for chunk ${chunk.chunkIndex}: expected ${this.embeddingService.dimension}, got ${embedding?.length ?? 0}`,
-            );
+      const updatedDoc = await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`
+            DELETE FROM "document_chunks" WHERE "documentId" = ${documentId}::uuid;
+          `;
+
+          for (let offset = 0; offset < chunks.length; offset += CHUNK_INSERT_BATCH_SIZE) {
+            const batchEnd = Math.min(offset + CHUNK_INSERT_BATCH_SIZE, chunks.length);
+            const valueTuples: Prisma.Sql[] = [];
+
+            for (let i = offset; i < batchEnd; i++) {
+              const chunk = chunks[i];
+              const embedding = embeddings[i];
+              const chunkId = uuidv4();
+              const vectorStr = `[${embedding.join(',')}]`;
+
+              valueTuples.push(
+                Prisma.sql`(
+                  ${chunkId}::uuid,
+                  ${documentId}::uuid,
+                  ${chunk.chunkIndex},
+                  ${chunk.content},
+                  ${chunk.pageNumber},
+                  ${vectorStr}::vector,
+                  ${JSON.stringify(chunk.metadata)}::jsonb,
+                  NOW()
+                )`,
+              );
+            }
+
+            await tx.$executeRaw`
+              INSERT INTO "document_chunks" (
+                "id", "documentId", "chunkIndex", "content", "pageNumber", "embedding", "metadata", "createdAt"
+              ) VALUES ${Prisma.join(valueTuples)};
+            `;
           }
 
-          const chunkId = uuidv4();
-          const vectorStr = `[${embedding.join(',')}]`;
+          return tx.knowledgeDocument.update({
+            where: { id: documentId },
+            data: {
+              processingStatus: ProcessingStatus.COMPLETED,
+              processingError: null,
+            },
+            include: {
+              _count: { select: { chunks: true } },
+            },
+          });
+        },
+        { timeout: INGEST_TX_TIMEOUT_MS },
+      );
 
-          await tx.$executeRaw`
-            INSERT INTO "document_chunks" (
-              "id", "documentId", "chunkIndex", "content", "pageNumber", "embedding", "metadata", "createdAt"
-            ) VALUES (
-              ${chunkId}::uuid,
-              ${documentId}::uuid,
-              ${chunk.chunkIndex},
-              ${chunk.content},
-              ${chunk.pageNumber},
-              ${vectorStr}::vector,
-              ${JSON.stringify(chunk.metadata)}::jsonb,
-              NOW()
-            );
-          `;
-        }
-
-        return tx.knowledgeDocument.update({
-          where: { id: documentId },
-          data: {
-            processingStatus: ProcessingStatus.COMPLETED,
-            processingError: null,
-          },
-          include: {
-            _count: { select: { chunks: true } },
-          },
-        });
-      });
-
+      this.cleanupDiskFile(filePath);
       this.logger.log(
         `Successfully ingested document ${documentId}: ${chunks.length} chunks indexed with vectors`,
       );
