@@ -18,6 +18,8 @@ import {
   FileText,
   ChevronDown,
   ChevronUp,
+  Menu,
+  X,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
 import {
@@ -52,6 +54,8 @@ export default function ChatPage() {
   const [csatComment, setCsatComment] = useState<string>("");
   const [csatSubmitted, setCsatSubmitted] = useState<boolean>(false);
   const [submittingCsat, setSubmittingCsat] = useState<boolean>(false);
+  const [csatError, setCsatError] = useState<string | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef<boolean>(false);
   const activeConversationIdRef = useRef<string | undefined>(undefined);
@@ -82,11 +86,12 @@ export default function ChatPage() {
     if (!ticketId) return;
 
     setSubmittingCsat(true);
+    setCsatError(null);
     try {
       await ticketsApi.submitFeedback(ticketId, csatRating, csatComment);
       setCsatSubmitted(true);
     } catch (err: unknown) {
-      alert("Failed to submit rating: " + getErrorMessage(err));
+      setCsatError("Failed to submit rating: " + getErrorMessage(err));
     } finally {
       setSubmittingCsat(false);
     }
@@ -115,16 +120,19 @@ export default function ChatPage() {
   };
 
   const loadConversationDetails = async (id: string) => {
+    setMobileSidebarOpen(false);
     try {
       const conv = await conversationsApi.getById(id);
+      activeConversationIdRef.current = conv.id;
       setActiveConversation(conv);
       setMessages(conv.messages || []);
       setEscalationNotice(null);
       setSendError(null);
+      setCsatError(null);
       syncCsatForConversation(conv);
       setTimeout(scrollToBottom, 100);
     } catch (err: unknown) {
-      console.error("Failed to load conversation details", err);
+      setSendError("Failed to load conversation: " + getErrorMessage(err));
     }
   };
 
@@ -222,16 +230,21 @@ export default function ChatPage() {
   }, [messages]);
 
   const handleStartNewChat = async () => {
+    setMobileSidebarOpen(false);
     try {
       const newConv = await conversationsApi.create();
-      setConversations((prev) => [newConv, ...prev]);
+      activeConversationIdRef.current = newConv.id;
+      setConvPage(1);
+      setConversations((prev) => [newConv, ...prev.filter((c) => c.id !== newConv.id)]);
       setActiveConversation(newConv);
       setMessages(newConv.messages || []);
       setEscalationNotice(null);
       setSendError(null);
+      setCsatError(null);
       syncCsatForConversation(newConv);
+      void refreshConversationList(1);
     } catch (err: unknown) {
-      alert("Failed to create conversation: " + getErrorMessage(err));
+      setSendError("Failed to create conversation: " + getErrorMessage(err));
     }
   };
 
@@ -250,40 +263,44 @@ export default function ChatPage() {
     }
 
     const tempId = "temp-" + Date.now();
+    const tempUserMsg: Message = {
+      id: tempId,
+      conversationId: convId || "pending",
+      sender: "CUSTOMER",
+      content: textToSend,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, tempUserMsg]);
 
     try {
       if (!convId) {
         const newConv = await conversationsApi.create(textToSend);
-        setConversations((prev) => [newConv, ...prev]);
+        activeConversationIdRef.current = newConv.id;
+        setConvPage(1);
+        setConversations((prev) => [newConv, ...prev.filter((c) => c.id !== newConv.id)]);
         setActiveConversation(newConv);
         setMessages(newConv.messages || []);
         syncCsatForConversation(newConv);
-        void refreshConversationList();
+        void refreshConversationList(1);
         return;
       }
 
-      // Optimistically show user message
-      const tempUserMsg: Message = {
-        id: tempId,
-        conversationId: convId,
-        sender: "CUSTOMER",
-        content: textToSend,
-        createdAt: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, tempUserMsg]);
-
       // Send to backend
       const updatedMessages = await conversationsApi.sendMessage(convId, textToSend);
-      setMessages(updatedMessages);
+      if (activeConversationIdRef.current === convId) {
+        setMessages(updatedMessages);
+      }
 
       // Refresh active conversation status (e.g. if escalated to WAITING_AGENT) and sidebar preview
       conversationsApi
         .getById(convId)
         .then((conv) => {
-          setActiveConversation(conv);
+          if (activeConversationIdRef.current === convId) {
+            setActiveConversation(conv);
+          }
         })
         .catch(console.error);
-      void refreshConversationList();
+      void refreshConversationList(convPage);
     } catch (err: unknown) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
       if (!customText) {
@@ -300,6 +317,7 @@ export default function ChatPage() {
   const handleEscalateToHuman = async () => {
     if (!activeConversation) return;
     setEscalating(true);
+    setSendError(null);
     try {
       const lastMessage = messages[messages.length - 1]?.content || "Customer requested human escalation";
       const ticket = await ticketsApi.create({
@@ -313,7 +331,7 @@ export default function ChatPage() {
       await loadConversationDetails(activeConversation.id);
       setEscalationNotice(`Ticket #${ticket.id.slice(0, 8)} created. Support team notified.`);
     } catch (err: unknown) {
-      alert("Escalation failed: " + getErrorMessage(err));
+      setSendError("Escalation failed: " + getErrorMessage(err));
     } finally {
       setEscalating(false);
     }
@@ -351,22 +369,31 @@ export default function ChatPage() {
   return (
     <div className="h-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
       {/* Top Header */}
-      <header className="h-14 border-b border-slate-800 bg-slate-900/60 backdrop-blur-md px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="h-14 border-b border-slate-800 bg-slate-900/60 backdrop-blur-md px-3 sm:px-4 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen((open) => !open)}
+            aria-label="Toggle conversations sidebar"
+            className="md:hidden p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white transition-colors"
+          >
+            {mobileSidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
           <Link
             href="/"
+            aria-label="Back to Platform Home"
             className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
             title="Back to Platform Home"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
               <Bot className="w-4 h-4 text-white" />
             </div>
-            <div>
+            <div className="truncate">
               <span className="font-bold text-sm text-white">AutoSupport AI Chat</span>
-              <span className="text-[10px] text-slate-400 ml-2">Phase 3 Customer Workflow</span>
+              <span className="text-[10px] text-slate-400 ml-2 hidden sm:inline">Phase 3 Customer Workflow</span>
             </div>
           </div>
         </div>
@@ -386,9 +413,22 @@ export default function ChatPage() {
       </header>
 
       {/* Main Workspace: Sidebar + Chat Thread */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
+        {mobileSidebarOpen && (
+          <div
+            onClick={() => setMobileSidebarOpen(false)}
+            className="fixed inset-0 top-14 z-30 bg-black/60 md:hidden"
+            aria-hidden="true"
+          />
+        )}
         {/* Left Sidebar: Conversations List */}
-        <aside className="w-72 sm:w-80 border-r border-slate-800 bg-slate-900/30 flex flex-col shrink-0">
+        <aside
+          className={`${
+            mobileSidebarOpen
+              ? "fixed inset-y-0 top-14 left-0 z-40 flex bg-slate-950 shadow-2xl"
+              : "hidden md:flex bg-slate-900/30"
+          } w-72 sm:w-80 border-r border-slate-800 flex-col shrink-0`}
+        >
           <div className="p-3 border-b border-slate-800">
             <button
               onClick={handleStartNewChat}
@@ -496,7 +536,8 @@ export default function ChatPage() {
                 </span>
               </div>
 
-              {activeConversation.status !== "WAITING_AGENT" && (
+              {activeConversation.status === "ACTIVE" &&
+                !(activeConversation.tickets || []).some((t) => t.status !== "RESOLVED") && (
                 <button
                   onClick={handleEscalateToHuman}
                   disabled={escalating}
@@ -764,6 +805,11 @@ export default function ChatPage() {
                       >
                         {submittingCsat ? "Submitting..." : "Submit Experience Rating"}
                       </button>
+                      {csatError && (
+                        <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-1.5">
+                          {csatError}
+                        </p>
+                      )}
                     </form>
                   )}
                 </div>
@@ -785,12 +831,14 @@ export default function ChatPage() {
                 type="text"
                 value={inputContent}
                 onChange={(e) => setInputContent(e.target.value)}
+                aria-label="Message input"
                 placeholder="Type your question (e.g. 'Can I return an opened item?', 'I need an agent')..."
                 disabled={sending}
                 className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all disabled:opacity-50"
               />
               <button
                 type="submit"
+                aria-label="Send message"
                 disabled={sending || !inputContent.trim()}
                 className="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30 transition-all disabled:opacity-40 disabled:hover:bg-indigo-600"
               >

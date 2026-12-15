@@ -50,10 +50,13 @@ export default function AdminKnowledgePage() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Chunk inspector modal state
+  // Chunk inspector & confirmation modal state
   const [inspectingDoc, setInspectingDoc] = useState<KnowledgeDocument | null>(null);
   const [docChunks, setDocChunks] = useState<DocumentChunk[]>([]);
   const [loadingChunks, setLoadingChunks] = useState<boolean>(false);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState<boolean>(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Semantic search sandbox state
   const [searchQuery, setSearchQuery] = useState<string>("What is the return window for items?");
@@ -77,6 +80,25 @@ export default function AdminKnowledgePage() {
       setLoadingDocs(false);
     }
   };
+
+  useEffect(() => {
+    if (!inspectingDoc && !pendingDelete) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (inspectingDoc) {
+          setInspectingDoc(null);
+        } else if (pendingDelete && !deleting) {
+          setPendingDelete(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [inspectingDoc, pendingDelete, deleting]);
 
   const hasPendingDocuments = documents.some(
     (doc) => doc.processingStatus === "PENDING" || doc.processingStatus === "PROCESSING",
@@ -233,34 +255,39 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
     }
   };
 
-  const handleDelete = async (id: string, title: string) => {
-    if (
-      !confirm(
-        `Are you sure you want to delete "${title}"? This will cascade-delete all indexed chunks from the pgvector database.`,
-      )
-    ) {
-      return;
-    }
+  const handleDelete = (id: string, title: string) => {
+    setActionError(null);
+    setPendingDelete({ id, title });
+  };
 
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    setActionError(null);
     try {
-      await knowledgeApi.delete(id);
-      setDocuments((prev) => prev.filter((d) => d.id !== id));
-      if (inspectingDoc?.id === id) {
+      await knowledgeApi.delete(pendingDelete.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== pendingDelete.id));
+      if (inspectingDoc?.id === pendingDelete.id) {
         setInspectingDoc(null);
       }
+      setPendingDelete(null);
     } catch (err: unknown) {
-      alert("Failed to delete document: " + getErrorMessage(err));
+      setActionError("Failed to delete document: " + getErrorMessage(err));
+    } finally {
+      setDeleting(false);
     }
   };
 
   const handleInspectChunks = async (doc: KnowledgeDocument) => {
+    setActionError(null);
     setInspectingDoc(doc);
     setLoadingChunks(true);
     try {
       const fullDoc = await knowledgeApi.getById(doc.id);
       setDocChunks(fullDoc.chunks || []);
     } catch (err: unknown) {
-      alert("Failed to load document chunks: " + getErrorMessage(err));
+      setActionError("Failed to load document chunks: " + getErrorMessage(err));
+      setInspectingDoc(null);
     } finally {
       setLoadingChunks(false);
     }
@@ -271,6 +298,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
     if (!searchQuery.trim() || searching) return;
 
     setSearching(true);
+    setActionError(null);
     try {
       const results = await knowledgeApi.search(
         searchQuery.trim(),
@@ -279,7 +307,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
       );
       setSearchResults(results);
     } catch (err: unknown) {
-      alert("Semantic search failed: " + getErrorMessage(err));
+      setActionError("Semantic search failed: " + getErrorMessage(err));
     } finally {
       setSearching(false);
     }
@@ -406,6 +434,22 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
+        {actionError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss error banner"
+              onClick={() => setActionError(null)}
+              className="p-1 rounded hover:bg-rose-500/20 text-rose-300"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {/* Architecture Metrics Banner */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="p-4 rounded-2xl bg-slate-900/60 border border-slate-800/80 flex items-center gap-3">
@@ -423,7 +467,9 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
               <Layers className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-[11px] text-slate-400 font-medium">Vector Chunks</p>
+              <p className="text-[11px] text-slate-400 font-medium">
+                {docMeta && docMeta.totalPages > 1 ? "Vector Chunks (Page)" : "Vector Chunks"}
+              </p>
               <p className="text-xl font-bold text-white font-mono">{totalChunks}</p>
             </div>
           </div>
@@ -551,6 +597,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
               </div>
               <button
                 onClick={() => fetchDocuments(docPage)}
+                aria-label="Refresh document list"
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
                 title="Refresh Document List"
               >
@@ -639,6 +686,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                           </button>
                           <button
                             onClick={() => handleDelete(doc.id, doc.title)}
+                            aria-label={`Delete ${doc.title}`}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 text-[11px] transition-colors"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -704,6 +752,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Semantic search query"
                 placeholder="Ask any question (e.g. 'Can I return an opened laptop?')..."
                 className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500"
               />
@@ -750,6 +799,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                   step="0.05"
                   value={searchThreshold}
                   onChange={(e) => setSearchThreshold(parseFloat(e.target.value))}
+                  aria-label="Similarity threshold"
                   className="w-24 accent-emerald-500 cursor-pointer"
                 />
                 <span className="font-mono text-emerald-400">
@@ -767,7 +817,7 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                   Retrieved <strong className="text-white">{searchResults.length}</strong> matching chunks
                 </span>
                 <span className="text-[10px] text-slate-500 font-mono">
-                  Order by cosine similarity ASC
+                  Ordered by hybrid RRF rank
                 </span>
               </div>
 
@@ -818,13 +868,55 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
         </div>
       </main>
 
+      {/* Delete Confirmation Modal */}
+      {pendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <h3 id="delete-confirm-title" className="font-bold text-sm text-white">
+              Delete Knowledge Document
+            </h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Are you sure you want to delete <strong className="text-white">&ldquo;{pendingDelete.title}&rdquo;</strong>? This will cascade-delete all indexed chunks from the pgvector database.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setPendingDelete(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 font-medium transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={confirmDelete}
+                className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-xs text-white font-medium transition-colors disabled:opacity-50"
+              >
+                {deleting ? "Deleting..." : "Delete Document"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Chunk Inspector Modal */}
       {inspectingDoc && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="chunk-modal-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl">
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div>
-                <h3 className="font-bold text-sm text-white">
+                <h3 id="chunk-modal-title" className="font-bold text-sm text-white">
                   Vector Chunks: {inspectingDoc.title}
                 </h3>
                 <p className="text-xs text-slate-400 font-mono mt-0.5">
@@ -832,6 +924,8 @@ If you have an issue with an unauthorized charge or damaged shipment, you may re
                 </p>
               </div>
               <button
+                type="button"
+                aria-label="Close chunk inspector modal"
                 onClick={() => setInspectingDoc(null)}
                 className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white transition-colors"
               >

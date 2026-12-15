@@ -29,17 +29,19 @@ export default function AiEvaluationPage() {
   const [report, setReport] = useState<EvaluationReport | null>(null);
   const [dataset, setDataset] = useState<EvaluationTestCase[]>([]);
   const [running, setRunning] = useState<boolean>(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<"ALL" | "PASS" | "FAIL">("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("");
 
   const handleRunEvaluation = async () => {
     setRunning(true);
+    setEvalError(null);
     try {
       const res = await evalApi.runEvaluation();
       setReport(res);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Unknown error";
-      alert("Evaluation run failed: " + message);
+      setEvalError("Evaluation run failed: " + message);
     } finally {
       setRunning(false);
     }
@@ -184,6 +186,22 @@ export default function AiEvaluationPage() {
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
         {/* Benchmark Banner & Trigger */}
+        {evalError && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{evalError}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss evaluation error"
+              onClick={() => setEvalError(null)}
+              className="p-1 rounded hover:bg-rose-500/20 text-rose-300"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <div className="p-6 rounded-2xl bg-gradient-to-r from-purple-950/40 via-indigo-950/40 to-slate-900 border border-purple-500/30 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">

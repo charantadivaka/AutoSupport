@@ -14,6 +14,8 @@ import {
   Send,
   Check,
   Sparkles,
+  AlertCircle,
+  X,
 } from "lucide-react";
 import { useAuth } from "../../context/auth-context";
 import { PaginationMeta, Ticket, realtimeApi, subscribeRealtimeStream, ticketsApi } from "../../lib/api";
@@ -38,6 +40,9 @@ export default function AgentInboxPage() {
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [mobileView, setMobileView] = useState<"list" | "detail">("list");
   const [updating, setUpdating] = useState<boolean>(false);
   const [agentReply, setAgentReply] = useState<string>("");
   const [resolutionNotes, setResolutionNotes] = useState<string>("");
@@ -50,28 +55,32 @@ export default function AgentInboxPage() {
   }, []);
 
   const loadTicketDetails = useCallback(async (id: string) => {
+    setActionError(null);
+    setMobileView("detail");
     try {
       const ticket = await ticketsApi.getById(id);
       applySelectedTicket(ticket);
     } catch (err: unknown) {
-      console.error("Failed to load ticket details", err);
+      setActionError("Failed to load ticket details: " + getErrorMessage(err));
     }
   }, [applySelectedTicket]);
 
   const loadTickets = async (filter?: string, targetPage = ticketPage) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await ticketsApi.getAll(filter || undefined, undefined, targetPage);
       setTickets(res.data);
       setTicketMeta(res.meta);
       const targetId = resolveNextSelectionId(res.data, selectedTicketIdRef.current);
       if (targetId) {
-        await loadTicketDetails(targetId);
+        const ticket = await ticketsApi.getById(targetId);
+        applySelectedTicket(ticket);
       } else {
         applySelectedTicket(null);
       }
     } catch (err: unknown) {
-      console.error("Failed to load tickets", err);
+      setLoadError("Failed to load ticket queue: " + getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -87,6 +96,7 @@ export default function AgentInboxPage() {
       .getAll(statusFilter || undefined, undefined, ticketPage)
       .then(async (res) => {
         if (cancelled) return;
+        setLoadError(null);
         setTickets(res.data);
         setTicketMeta(res.meta);
         const targetId = resolveNextSelectionId(res.data, selectedTicketIdRef.current);
@@ -100,7 +110,9 @@ export default function AgentInboxPage() {
         }
       })
       .catch((err: unknown) => {
-        console.error("Failed to load tickets", err);
+        if (!cancelled) {
+          setLoadError("Failed to load ticket queue: " + getErrorMessage(err));
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -175,6 +187,7 @@ export default function AgentInboxPage() {
   const handleUpdateStatus = async (status: "OPEN" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "RESOLVED") => {
     if (!selectedTicket) return;
     setUpdating(true);
+    setActionError(null);
     try {
       const updated = await ticketsApi.update(selectedTicket.id, {
         status,
@@ -183,7 +196,7 @@ export default function AgentInboxPage() {
       applySelectedTicket(updated);
       setTickets((prev) => prev.map((t) => (t.id === updated.id ? { ...t, status: updated.status } : t)));
     } catch (err: unknown) {
-      alert("Failed to update ticket: " + getErrorMessage(err));
+      setActionError("Failed to update ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -192,6 +205,7 @@ export default function AgentInboxPage() {
   const handleClaimTicket = async () => {
     if (!selectedTicket || !user) return;
     setUpdating(true);
+    setActionError(null);
     try {
       const updated = await ticketsApi.claim(selectedTicket.id);
       applySelectedTicket(updated);
@@ -203,7 +217,7 @@ export default function AgentInboxPage() {
         ),
       );
     } catch (err: unknown) {
-      alert("Failed to claim ticket: " + getErrorMessage(err));
+      setActionError("Failed to claim ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -213,6 +227,7 @@ export default function AgentInboxPage() {
     e.preventDefault();
     if (!selectedTicket || !agentReply.trim()) return;
     setUpdating(true);
+    setActionError(null);
     try {
       const updated = await ticketsApi.reply(selectedTicket.id, agentReply.trim());
       setAgentReply("");
@@ -221,7 +236,7 @@ export default function AgentInboxPage() {
         prev.map((t) => (t.id === updated.id ? { ...t, status: updated.status } : t)),
       );
     } catch (err: unknown) {
-      alert("Failed to send reply: " + getErrorMessage(err));
+      setActionError("Failed to send reply: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -230,6 +245,7 @@ export default function AgentInboxPage() {
   const handleResolveTicket = async () => {
     if (!selectedTicket) return;
     setUpdating(true);
+    setActionError(null);
     try {
       const updated = await ticketsApi.resolve(
         selectedTicket.id,
@@ -240,7 +256,7 @@ export default function AgentInboxPage() {
         prev.map((t) => (t.id === updated.id ? { ...t, status: "RESOLVED" } : t)),
       );
     } catch (err: unknown) {
-      alert("Failed to resolve ticket: " + getErrorMessage(err));
+      setActionError("Failed to resolve ticket: " + getErrorMessage(err));
     } finally {
       setUpdating(false);
     }
@@ -308,18 +324,19 @@ export default function AgentInboxPage() {
         <div className="flex items-center gap-3">
           <Link
             href="/"
+            aria-label="Back to Platform Home"
             className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
             title="Back to Platform Home"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-purple-600 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-purple-600 flex items-center justify-center shrink-0">
               <Headphones className="w-4 h-4 text-white" />
             </div>
             <div>
               <span className="font-bold text-sm text-white">Support Agent Inbox</span>
-              <span className="text-[10px] text-purple-400 ml-2">Escalation &amp; Support Console</span>
+              <span className="text-[10px] text-purple-400 ml-2 hidden sm:inline">Escalation &amp; Support Console</span>
             </div>
           </div>
         </div>
@@ -339,39 +356,41 @@ export default function AgentInboxPage() {
       </header>
 
       {/* Metrics Strip */}
-      <div className="h-12 border-b border-slate-800 bg-slate-900/30 px-6 flex items-center justify-between shrink-0 overflow-x-auto text-xs">
-        <div className="flex items-center gap-6">
+      <div className="min-h-12 py-2 border-b border-slate-800 bg-slate-900/30 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
+        <div className="flex flex-wrap items-center gap-4 sm:gap-6">
           <div className="flex items-center gap-2">
             <span className="text-slate-400">Total Matching:</span>
             <span className="font-bold text-white">{ticketMeta?.total ?? tickets.length}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
-            <span className="text-slate-400">Open Triage:</span>
+            <span className="text-slate-400">Open (Page):</span>
             <span className="font-bold text-amber-400">{openCount}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-indigo-400" />
-            <span className="text-slate-400">In Progress:</span>
+            <span className="text-slate-400">In Progress (Page):</span>
             <span className="font-bold text-indigo-400">{inProgressCount}</span>
           </div>
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span className="text-slate-400">Resolved:</span>
+            <span className="text-slate-400">Resolved (Page):</span>
             <span className="font-bold text-emerald-400">{resolvedCount}</span>
           </div>
         </div>
 
         {/* Filter Pills */}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto max-w-full">
           {["", "OPEN", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "RESOLVED"].map((st) => (
             <button
               key={st || "all"}
               onClick={() => {
+                setLoading(true);
                 setStatusFilter(st);
                 setTicketPage(1);
+                setMobileView("list");
               }}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
                 statusFilter === st
                   ? "bg-purple-600 text-white"
                   : "text-slate-400 hover:text-white hover:bg-slate-800"
@@ -386,11 +405,16 @@ export default function AgentInboxPage() {
       {/* Main Workspace: Tickets List + Inspector */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left: Tickets List */}
-        <aside className="w-80 sm:w-96 border-r border-slate-800 bg-slate-900/20 flex flex-col shrink-0">
+        <aside
+          className={`${
+            mobileView === "list" ? "flex w-full" : "hidden"
+          } md:flex md:w-80 lg:w-96 border-r border-slate-800 bg-slate-900/20 flex-col shrink-0`}
+        >
           <div className="p-3 border-b border-slate-800/80 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-300">Ticket Queue</span>
             <button
               onClick={() => loadTickets(statusFilter)}
+              aria-label="Refresh ticket queue"
               title="Refresh Queue"
               className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
             >
@@ -399,7 +423,18 @@ export default function AgentInboxPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
-            {loading ? (
+            {loadError ? (
+              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300 space-y-2 text-center">
+                <p>{loadError}</p>
+                <button
+                  type="button"
+                  onClick={() => loadTickets(statusFilter, ticketPage)}
+                  className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-medium"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : loading ? (
               <div className="p-6 text-center text-xs text-slate-500">Loading queue...</div>
             ) : tickets.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500 space-y-2">
@@ -464,7 +499,10 @@ export default function AgentInboxPage() {
               <button
                 type="button"
                 disabled={!ticketMeta.hasPreviousPage}
-                onClick={() => setTicketPage((p) => Math.max(1, p - 1))}
+                onClick={() => {
+                  setLoading(true);
+                  setTicketPage((p) => Math.max(1, p - 1));
+                }}
                 className="px-2.5 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
               >
                 Prev
@@ -475,7 +513,10 @@ export default function AgentInboxPage() {
               <button
                 type="button"
                 disabled={!ticketMeta.hasNextPage}
-                onClick={() => setTicketPage((p) => p + 1)}
+                onClick={() => {
+                  setLoading(true);
+                  setTicketPage((p) => p + 1);
+                }}
                 className="px-2.5 py-1 rounded bg-slate-800/80 hover:bg-slate-800 disabled:opacity-40"
               >
                 Next
@@ -485,7 +526,42 @@ export default function AgentInboxPage() {
         </aside>
 
         {/* Right: Ticket Details & Action Panel */}
-        <section className="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <section
+          className={`${
+            mobileView === "detail" ? "flex" : "hidden"
+          } md:flex flex-1 flex-col bg-slate-950 overflow-hidden`}
+        >
+          <div className="md:hidden px-4 py-2 border-b border-slate-800 bg-slate-900/40 flex items-center justify-between shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileView("list")}
+              className="inline-flex items-center gap-1.5 text-xs text-purple-300 hover:text-white font-medium"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Queue</span>
+            </button>
+            {selectedTicket && (
+              <span className="text-[11px] font-mono text-slate-400">
+                #{selectedTicket.id.slice(0, 8)}
+              </span>
+            )}
+          </div>
+          {actionError && (
+            <div className="px-4 py-2 bg-rose-500/10 border-b border-rose-500/20 text-xs text-rose-300 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{actionError}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setActionError(null)}
+                className="p-1 rounded hover:bg-rose-500/20 text-rose-300"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {!selectedTicket ? (
             <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-500">
               <MessageSquare className="w-8 h-8 mb-2 opacity-30" />
@@ -515,7 +591,7 @@ export default function AgentInboxPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {!selectedTicket.assignedAgentId && (
+                    {!selectedTicket.assignedAgentId && selectedTicket.status !== "RESOLVED" && (
                       <button
                         onClick={handleClaimTicket}
                         disabled={updating}
@@ -610,6 +686,7 @@ export default function AgentInboxPage() {
                         type="text"
                         value={agentReply}
                         onChange={(e) => setAgentReply(e.target.value)}
+                        aria-label="Reply to customer thread"
                         placeholder="Write a message to the customer..."
                         className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500 transition-all"
                       />

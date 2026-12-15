@@ -24,15 +24,17 @@ export default function AnalyticsDashboardPage() {
   const [data, setData] = useState<AnalyticsOverview | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const fetchAnalytics = async (isManual = false) => {
     if (isManual) setRefreshing(true);
     else setLoading(true);
+    setLoadError(null);
     try {
       const overview = await analyticsApi.getOverview();
       setData(overview);
     } catch (err: unknown) {
-      console.error("Failed to load analytics overview", err);
+      setLoadError(err instanceof Error ? err.message : "Failed to load analytics");
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -49,10 +51,13 @@ export default function AnalyticsDashboardPage() {
       try {
         const overview = await analyticsApi.getOverview();
         if (!cancelled) {
+          setLoadError(null);
           setData(overview);
         }
       } catch (err: unknown) {
-        console.error("Failed to load analytics overview", err);
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : "Failed to load analytics");
+        }
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -196,8 +201,17 @@ export default function AnalyticsDashboardPage() {
             Computing real-time containment and SLA telemetry...
           </div>
         ) : !data ? (
-          <div className="py-24 text-center text-xs text-slate-500">
-            Failed to load analytics. Please ensure backend service is running.
+          <div className="py-24 text-center text-xs text-slate-400 space-y-4">
+            <AlertTriangle className="w-8 h-8 mx-auto text-amber-400" />
+            <p>{loadError || "Failed to load analytics. Please ensure backend service is running."}</p>
+            <button
+              type="button"
+              onClick={() => fetchAnalytics(false)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs shadow-lg shadow-indigo-600/20 transition-all"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Analytics</span>
+            </button>
           </div>
         ) : (
           <>
