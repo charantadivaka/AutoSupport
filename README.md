@@ -46,11 +46,11 @@ cp .env.example backend/.env
 
 ### 3. Option A: Run Full Stack with Docker Compose (Recommended)
 ```bash
-# Build and run Postgres (pgvector), Redis, NestJS Backend, and Next.js Frontend
+# Build and run Postgres (pgvector), Redis, Prisma Migrations, NestJS Backend, and Next.js Frontend
 docker compose up --build -d
 
-# Run database migrations
-docker compose exec backend npx prisma migrate deploy
+# (Optional) Re-run pending database migrations manually using the pinned Prisma CLI stage
+docker compose run --rm migrate
 ```
 - Frontend Portal: `http://localhost:3000`
 - API Gateway & Swagger Docs: `http://localhost:4000/api/docs`

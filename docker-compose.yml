@@ -35,10 +35,26 @@ services:
     networks:
       - autosupport-network
 
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: migrator
+    container_name: autosupport-migrate
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://autosupport:autosupport_dev_password@postgres:5432/autosupport_db?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - autosupport-network
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: runner
     container_name: autosupport-backend
     restart: always
     ports:
@@ -69,6 +85,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:4000/api/health || exit 1"]
       interval: 15s

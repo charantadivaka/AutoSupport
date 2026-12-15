@@ -28,7 +28,17 @@ COPY src ./src/
 RUN npm run build
 
 # ==============================================================================
-# Stage 2: Production runner stage
+# Stage 2: Database migration stage (uses pinned Prisma CLI from builder)
+# ==============================================================================
+FROM builder AS migrator
+
+ENV NODE_ENV=production
+USER node
+
+CMD ["./node_modules/.bin/prisma", "migrate", "deploy"]
+
+# ==============================================================================
+# Stage 3: Production runner stage
 # ==============================================================================
 FROM node:20-slim AS runner
 

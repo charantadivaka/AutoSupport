@@ -31,10 +31,12 @@ OPENAI_API_KEY=your-openai-key
 docker compose up --build -d
 ```
 
-### Step 3: Run Database Migrations in the Container
-Once the PostgreSQL and Backend containers are healthy:
+The `autosupport-migrate` init service automatically runs `./node_modules/.bin/prisma migrate deploy` (using the pinned Prisma CLI from the `migrator` stage) once PostgreSQL is healthy and before `autosupport-backend` starts.
+
+### Step 3: Re-Run Database Migrations Manually (Optional)
+If you add new migrations later without recreating the stack:
 ```bash
-docker compose exec backend npx prisma migrate deploy
+docker compose run --rm migrate
 ```
 
 ### Step 4: Verify Health & Service Endpoints
