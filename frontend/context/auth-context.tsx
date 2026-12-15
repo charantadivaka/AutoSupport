@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { User, authApi, setUnauthorizedHandler } from "../lib/api";
 
@@ -15,23 +15,32 @@ interface AuthContextType {
 }
 
 const PROTECTED_PREFIXES = ["/chat", "/agent", "/admin"];
+const PUBLIC_AUTH_PATHS = new Set(["/login", "/register"]);
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const isPublicAuthPage = Boolean(pathname && PUBLIC_AUTH_PATHS.has(pathname));
   const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [hasSettledProfile, setHasSettledProfile] = useState<boolean>(false);
+  const [authMutationLoading, setAuthMutationLoading] = useState<boolean>(false);
+  const profileCheckedRef = useRef<boolean>(false);
+
+  const isLoading =
+    authMutationLoading || (!user && !isPublicAuthPage && !hasSettledProfile);
 
   const refreshProfile = useCallback(async () => {
+    setAuthMutationLoading(true);
     try {
       const profile = await authApi.getProfile();
       setUser(profile);
     } catch {
       setUser(null);
     } finally {
-      setIsLoading(false);
+      setHasSettledProfile(true);
+      setAuthMutationLoading(false);
     }
   }, []);
 
@@ -51,7 +60,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [pathname, router]);
 
   useEffect(() => {
+    if (user || isPublicAuthPage || profileCheckedRef.current) {
+      return;
+    }
+
+    profileCheckedRef.current = true;
     let cancelled = false;
+
     authApi
       .getProfile()
       .then((profile) => {
@@ -66,24 +81,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .finally(() => {
         if (!cancelled) {
-          setIsLoading(false);
+          setHasSettledProfile(true);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isPublicAuthPage, user]);
 
   const login = async (email: string, password: string) => {
-    setIsLoading(true);
+    setAuthMutationLoading(true);
     try {
       const result = await authApi.login({ email, password });
       setUser(result.user);
+      setHasSettledProfile(true);
     } catch (err) {
       throw err;
     } finally {
-      setIsLoading(false);
+      setAuthMutationLoading(false);
     }
   };
 
@@ -92,14 +108,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     email: string,
     password: string,
   ) => {
-    setIsLoading(true);
+    setAuthMutationLoading(true);
     try {
       const result = await authApi.register({ name, email, password });
       setUser(result.user);
+      setHasSettledProfile(true);
     } catch (err) {
       throw err;
     } finally {
-      setIsLoading(false);
+      setAuthMutationLoading(false);
     }
   };
 

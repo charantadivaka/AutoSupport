@@ -35,7 +35,7 @@ export interface MessageMetadata {
   };
   modelUsed?: string;
   latencyMs?: number;
-  tokensUsed?: number;
+  tokensUsed?: { prompt: number; completion: number; total: number } | number | null;
   retrievedChunkCount?: number;
   blocked?: boolean;
   escalated?: boolean;
@@ -68,22 +68,22 @@ export interface Conversation {
 
 export interface Ticket {
   id: string;
-  conversationId?: string;
+  conversationId?: string | null;
   customerId: string;
-  assignedAgentId?: string;
+  assignedAgentId?: string | null;
   subject: string;
   description: string;
   category: string;
   priority: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   status: "OPEN" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "RESOLVED";
-  conversationSummary?: string;
-  resolutionNotes?: string;
+  conversationSummary?: string | null;
+  resolutionNotes?: string | null;
   createdAt: string;
   updatedAt: string;
-  resolvedAt?: string;
-  customer?: { id: string; name: string; email: string };
-  assignedAgent?: { id: string; name: string; email: string };
-  conversation?: { id: string; status: string; messages?: Message[] };
+  resolvedAt?: string | null;
+  customer?: { id: string; name: string; email: string } | null;
+  assignedAgent?: { id: string; name: string; email: string } | null;
+  conversation?: { id: string; status: string; messages?: Message[] } | null;
 }
 
 const AUTH_REFRESH_EXCLUDED_ENDPOINTS = new Set([
@@ -647,6 +647,8 @@ export interface EvaluationReport {
     failedCases: number;
     overallAccuracyPercentage: number;
     escalationRecallPercentage: number;
+    escalationPrecisionPercentage?: number;
+    falsePositiveEscalations?: number;
     averageLatencyMs: number;
     evaluatedProvider: string;
     evaluatedAt: string;
